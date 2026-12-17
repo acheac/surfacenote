@@ -36,6 +36,14 @@ static void snap(const char *name)
     gboolean ok = sn_app_save_window_png(p);
     CHECK(ok, "screenshot %s", name);
     g_free(p);
+    /* optionally also grab what the X server really shows (ImageMagick), because the
+     * in-process widget snapshot of older GTK versions can miss parts of some widgets */
+    if (g_getenv("SN_REAL_SHOT") && g_getenv("DISPLAY")) {
+        char *rp = g_strdup_printf("%s/real_%s", OUT, name);
+        char *argv[] = { "import", "-window", "root", rp, NULL };
+        g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        g_free(rp);
+    }
 }
 
 static void W(int page, double lx, double ly, double *x, double *y) { sn_canvas_page_to_widget(CV(), page, lx, ly, x, y); }
@@ -682,6 +690,8 @@ static int s_library2(void)
 {
     if (sn_app_editor_visible()) return 1;
     CHECK(sn_library_count(sn_app()->lib) == 2, "library lists 2 notes");
+    CHECK(gtk_widget_is_sensitive(sn_library_test_new_folder_button(sn_app()->lib)),
+          "library buttons still usable after returning from the editor");
     GtkWidget *page = sn_library_page(sn_app()->lib);
     gtk_widget_activate_action(page, "lib.fav", "s", saved_id);
     gtk_widget_activate_action(page, "lib.trash", "s", saved_id);
@@ -714,6 +724,11 @@ static int s_reopen_snap(void)
     if (!gtk_widget_get_mapped(GTK_WIDGET(CV()))) return 1;
     snap("15_reopened.png");
     CHECK(note_count_items(NOTE()) == saved_items, "re-opened note has all %u items", saved_items);
+    GtkWidget *ub = sn_editor_test_undo_button(sn_app()->ed);
+    line_local(0, 60, 700, 300, 700, 30, TOOL_PEN);
+    CHECK(gtk_widget_is_sensitive(ub), "undo button usable in a re-opened note");
+    sn_canvas_undo(CV());
+    CHECK(note_count_items(NOTE()) == saved_items && !gtk_widget_is_sensitive(ub), "undo in re-opened note");
     sn_app_close_editor();
     return 0;
 }

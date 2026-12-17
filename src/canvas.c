@@ -10,6 +10,7 @@
  *    overlay every frame, hiding roughly one frame of display latency.
  */
 #include "canvas.h"
+#include "compat.h"
 #include "render.h"
 #include "geom.h"
 #include "settings.h"
@@ -870,7 +871,7 @@ static void text_update_css(SnCanvas *cv)
         " font-family: Sans; font-size: %.3fpx; caret-color: #1e5eff; }"
         " textview.sn-text-edit { outline: 1px dashed rgba(30,94,255,0.8); outline-offset: 3px; }",
         col, cv->text_size * cv->zoom);
-    gtk_css_provider_load_from_string(cv->text_css, css);
+    sn_css_load(cv->text_css, css);
     g_free(css);
     cv->text_css_zoom = cv->zoom;
 }
@@ -1491,7 +1492,12 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
         GdkScrollDirection dir = gdk_scroll_event_get_direction(ev);
         if (dir == GDK_SCROLL_SMOOTH) {
             gdk_scroll_event_get_deltas(ev, &dx, &dy);
+#if GTK_CHECK_VERSION(4, 8, 0)
             if (gdk_scroll_event_get_unit(ev) == GDK_SCROLL_UNIT_WHEEL) { dx *= 60; dy *= 60; }
+#else
+            /* GTK < 4.8 reports every smooth scroll (wheel and touchpad) in wheel-sized steps */
+            dx *= 60; dy *= 60;
+#endif
         } else if (dir == GDK_SCROLL_UP) dy = -60;
         else if (dir == GDK_SCROLL_DOWN) dy = 60;
         else if (dir == GDK_SCROLL_LEFT) dx = -60;

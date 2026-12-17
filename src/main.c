@@ -2,6 +2,7 @@
 #include "app.h"
 #include "render.h"
 #include "settings.h"
+#include "compat.h"
 #include <string.h>
 #include <glib/gstdio.h>
 #include <locale.h>
@@ -26,32 +27,38 @@ static const char *app_css =
     ".sn-selbar { background: @popover_bg_color; color: @popover_fg_color; border-radius: 12px; padding: 4px;"
     "  box-shadow: 0 2px 12px alpha(black, 0.3), 0 0 0 1px alpha(black, 0.08); }\n"
     ".sn-preview { border-radius: 8px; border: 1px solid alpha(currentColor, 0.15); }\n"
-    "button.sn-swatch-btn { padding: 2px; min-width: 30px; min-height: 30px; }\n";
+    "button.sn-swatch-btn { padding: 2px; min-width: 30px; min-height: 30px; }\n"
+    ".sn-topbars { background-color: @headerbar_bg_color; color: @headerbar_fg_color;"
+    "  box-shadow: inset 0 -1px @headerbar_shade_color; }\n"
+    ".sn-topbars headerbar { box-shadow: none; }\n"
+    ".sn-sidebar { background-color: shade(@window_bg_color, 0.97); }\n"
+    ".sn-sidebar headerbar { background-color: transparent; }\n";
 
 gboolean sn_app_editor_visible(void)
 {
-    return A.nav && adw_navigation_view_get_visible_page(A.nav) == ADW_NAVIGATION_PAGE(sn_editor_page(A.ed));
+    return A.stack && A.ed && gtk_stack_get_visible_child(GTK_STACK(A.stack)) == sn_editor_page(A.ed);
+}
+
+/* both pages stay in the stack for the whole session: on GTK 4.6, re-parenting a page
+ * leaves its action-bound buttons insensitive. Shortcut handlers check which page is shown. */
+static void show_page(GtkWidget *page)
+{
+    gtk_stack_set_visible_child(GTK_STACK(A.stack), page);
 }
 
 void sn_app_open_note(Note *n, gpointer data)
 {
     (void)data;
     sn_editor_open(A.ed, n);
-    if (!sn_app_editor_visible()) adw_navigation_view_push(A.nav, ADW_NAVIGATION_PAGE(sn_editor_page(A.ed)));
+    if (!sn_app_editor_visible()) show_page(sn_editor_page(A.ed));
 }
 
 void sn_app_close_editor(void)
 {
-    if (sn_app_editor_visible()) adw_navigation_view_pop(A.nav);
-}
-
-static void on_popped(AdwNavigationView *nav, AdwNavigationPage *page, gpointer d)
-{
-    (void)nav; (void)d;
-    if (page == ADW_NAVIGATION_PAGE(sn_editor_page(A.ed))) {
-        sn_editor_close(A.ed);
-        sn_library_refresh(A.lib);
-    }
+    if (!sn_app_editor_visible()) return;
+    show_page(sn_library_page(A.lib));
+    sn_editor_close(A.ed);
+    sn_library_refresh(A.lib);
 }
 
 static gboolean on_close_request(GtkWindow *w, gpointer d)
@@ -85,15 +92,15 @@ gboolean sn_app_save_window_png(const char *path)
 static void act_about(GSimpleAction *a, GVariant *v, gpointer d)
 {
     (void)a; (void)v; (void)d;
-    AdwDialog *dlg = adw_about_dialog_new();
-    adw_about_dialog_set_application_name(ADW_ABOUT_DIALOG(dlg), "SurfaceNote");
-    adw_about_dialog_set_application_icon(ADW_ABOUT_DIALOG(dlg), "io.github.surfacenote.SurfaceNote");
-    adw_about_dialog_set_version(ADW_ABOUT_DIALOG(dlg), SN_VERSION);
-    adw_about_dialog_set_comments(ADW_ABOUT_DIALOG(dlg),
-        "为 Surface Go + Ubuntu 打造的低延迟手写笔记。\n"
-        "压感笔迹、6 种笔型、橡皮擦、套索、自动形状、文字、图片、PDF 批注与导出。");
-    adw_about_dialog_set_license_type(ADW_ABOUT_DIALOG(dlg), GTK_LICENSE_MIT_X11);
-    adw_dialog_present(dlg, GTK_WIDGET(A.win));
+    gtk_show_about_dialog(A.win,
+        "program-name", "SurfaceNote",
+        "logo-icon-name", "io.github.surfacenote.SurfaceNote",
+        "version", SN_VERSION,
+        "comments", "为 Surface Go + Ubuntu 打造的低延迟手写笔记。\n"
+                    "压感笔迹、6 种笔型、橡皮擦、套索、自动形状、文字、图片、PDF 批注与导出。",
+        "license-type", GTK_LICENSE_MIT_X11,
+        "website", "https://github.com/acheac/surfacenote",
+        NULL);
 }
 
 static void build_ui(GtkApplication *app)
@@ -102,7 +109,7 @@ static void build_ui(GtkApplication *app)
     GtkIconTheme *theme = gtk_icon_theme_get_for_display(gdk_display_get_default());
     gtk_icon_theme_add_resource_path(theme, "/io/github/surfacenote/SurfaceNote/icons");
     GtkCssProvider *css = gtk_css_provider_new();
-    gtk_css_provider_load_from_string(css, app_css);
+    sn_css_load(css, app_css);
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(css);
@@ -112,12 +119,13 @@ static void build_ui(GtkApplication *app)
     gtk_window_set_icon_name(A.win, "io.github.surfacenote.SurfaceNote");
     gtk_window_set_default_size(A.win, 1200, 800);
     gtk_widget_set_size_request(GTK_WIDGET(A.win), 360, 400);
-    A.nav = ADW_NAVIGATION_VIEW(adw_navigation_view_new());
     A.lib = sn_library_new(A.win, sn_app_open_note, NULL);
     A.ed = sn_editor_new(A.win);
-    adw_navigation_view_add(A.nav, ADW_NAVIGATION_PAGE(sn_library_page(A.lib)));
-    adw_application_window_set_content(ADW_APPLICATION_WINDOW(A.win), GTK_WIDGET(A.nav));
-    g_signal_connect(A.nav, "popped", G_CALLBACK(on_popped), NULL);
+    A.stack = gtk_stack_new();
+    gtk_stack_add_named(GTK_STACK(A.stack), sn_library_page(A.lib), "library");
+    gtk_stack_add_named(GTK_STACK(A.stack), sn_editor_page(A.ed), "editor");
+    gtk_stack_set_visible_child_name(GTK_STACK(A.stack), "library");
+    adw_application_window_set_content(ADW_APPLICATION_WINDOW(A.win), A.stack);
     g_signal_connect(A.win, "close-request", G_CALLBACK(on_close_request), NULL);
 
     const GActionEntry ae[] = { { "about", act_about, NULL, NULL, NULL, { 0 } } };
@@ -141,7 +149,7 @@ static void on_open(GApplication *app, GFile **files, int n, const char *hint, g
     for (int i = 0; i < n; i++) {
         char *p = g_file_get_path(files[i]);
         if (p && (g_str_has_suffix(p, ".pdf") || g_str_has_suffix(p, ".PDF"))) {
-            if (sn_app_editor_visible()) adw_navigation_view_pop(A.nav);
+            sn_app_close_editor();
             sn_library_import_pdf_path(A.lib, p);
         }
         g_free(p);

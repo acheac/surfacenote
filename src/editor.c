@@ -1,5 +1,7 @@
 /* SurfaceNote - note editor page */
 #include "editor.h"
+#include "compat.h"
+#include "app.h"
 #include "render.h"
 #include "settings.h"
 #include "widgets.h"
@@ -352,11 +354,10 @@ static void act_redo(GSimpleAction *a, GVariant *v, gpointer d) { (void)a; (void
 static void act_paste(GSimpleAction *a, GVariant *v, gpointer d) { (void)a; (void)v; sn_canvas_paste(SN_CANVAS(((SnEditor *)d)->canvas)); }
 static void act_zoom_fit(GSimpleAction *a, GVariant *v, gpointer d) { (void)a; (void)v; sn_canvas_zoom_fit(SN_CANVAS(((SnEditor *)d)->canvas)); }
 
-static void export_pdf_done(GObject *src, GAsyncResult *res, gpointer d)
+static void export_pdf_done(GFile *f, gpointer d)
 {
     SnEditor *ed = d;
-    GFile *f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, NULL);
-    if (!f || !ed->note) { if (f) g_object_unref(f); return; }
+    if (!f || !ed->note) return;
     char *path = g_file_get_path(f);
     GError *e = NULL;
     if (path && sn_export_pdf(ed->note, path, &e)) sn_editor_toast(ed, "已导出 PDF");
@@ -367,14 +368,12 @@ static void export_pdf_done(GObject *src, GAsyncResult *res, gpointer d)
     }
     g_clear_error(&e);
     g_free(path);
-    g_object_unref(f);
 }
 
-static void export_png_done(GObject *src, GAsyncResult *res, gpointer d)
+static void export_png_done(GFile *f, gpointer d)
 {
     SnEditor *ed = d;
-    GFile *f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, NULL);
-    if (!f || !ed->note) { if (f) g_object_unref(f); return; }
+    if (!f || !ed->note) return;
     char *path = g_file_get_path(f);
     GError *e = NULL;
     if (path && sn_export_png(ed->note, sn_canvas_current_page(SN_CANVAS(ed->canvas)), path, 2.5, &e))
@@ -382,7 +381,6 @@ static void export_png_done(GObject *src, GAsyncResult *res, gpointer d)
     else sn_editor_toast(ed, "导出图片失败");
     g_clear_error(&e);
     g_free(path);
-    g_object_unref(f);
 }
 
 static char *safe_title(Note *n, const char *ext)
@@ -400,13 +398,9 @@ static void act_export_pdf(GSimpleAction *a, GVariant *v, gpointer d)
     SnEditor *ed = d;
     if (!ed->note) return;
     sn_canvas_commit_text(SN_CANVAS(ed->canvas));
-    GtkFileDialog *dlg = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dlg, "导出为 PDF");
     char *name = safe_title(ed->note, ".pdf");
-    gtk_file_dialog_set_initial_name(dlg, name);
+    sn_file_save(ed->win, "导出为 PDF", name, export_pdf_done, ed);
     g_free(name);
-    gtk_file_dialog_save(dlg, ed->win, NULL, export_pdf_done, ed);
-    g_object_unref(dlg);
 }
 
 static void act_export_png(GSimpleAction *a, GVariant *v, gpointer d)
@@ -415,22 +409,16 @@ static void act_export_png(GSimpleAction *a, GVariant *v, gpointer d)
     SnEditor *ed = d;
     if (!ed->note) return;
     sn_canvas_commit_text(SN_CANVAS(ed->canvas));
-    GtkFileDialog *dlg = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dlg, "导出当前页为图片");
     char *name = safe_title(ed->note, ".png");
-    gtk_file_dialog_set_initial_name(dlg, name);
+    sn_file_save(ed->win, "导出当前页为图片", name, export_png_done, ed);
     g_free(name);
-    gtk_file_dialog_save(dlg, ed->win, NULL, export_png_done, ed);
-    g_object_unref(dlg);
 }
 
-static void image_open_done(GObject *src, GAsyncResult *res, gpointer d)
+static void image_open_done(GFile *f, gpointer d)
 {
     SnEditor *ed = d;
-    GFile *f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, NULL);
-    if (!f) return;
+    if (!f || !ed->note) return;
     char *path = g_file_get_path(f);
-    g_object_unref(f);
     GError *e = NULL;
     GdkPixbuf *pb = path ? gdk_pixbuf_new_from_file(path, &e) : NULL;
     g_free(path);
@@ -462,18 +450,11 @@ static void image_open_done(GObject *src, GAsyncResult *res, gpointer d)
 static void insert_image_clicked(GtkButton *btn, SnEditor *ed)
 {
     (void)btn;
-    GtkFileDialog *dlg = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dlg, "插入图片");
     GtkFileFilter *ff = gtk_file_filter_new();
     gtk_file_filter_set_name(ff, "图片");
     gtk_file_filter_add_pixbuf_formats(ff);
-    GListStore *st = g_list_store_new(GTK_TYPE_FILE_FILTER);
-    g_list_store_append(st, ff);
-    gtk_file_dialog_set_filters(dlg, G_LIST_MODEL(st));
-    g_object_unref(st);
+    sn_file_open(ed->win, "插入图片", ff, image_open_done, ed);
     g_object_unref(ff);
-    gtk_file_dialog_open(dlg, ed->win, NULL, image_open_done, ed);
-    g_object_unref(dlg);
 }
 
 static void act_bool(GSimpleAction *a, GVariant *v, gpointer d)
@@ -505,6 +486,7 @@ static gboolean sc_cb(GtkWidget *w, GVariant *args, gpointer d)
 {
     SnEditor *ed = d;
     (void)w;
+    if (!sn_app_editor_visible() || !ed->note) return FALSE;
     SnCanvas *cv = SN_CANVAS(ed->canvas);
     const char *what = g_variant_get_string(args, NULL);
     GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(ed->win));
@@ -744,6 +726,8 @@ static GMenuModel *build_more_menu(void)
     return G_MENU_MODEL(m);
 }
 
+static void back_clicked(GtkButton *b, SnEditor *ed) { (void)b; (void)ed; sn_app_close_editor(); }
+
 SnEditor *sn_editor_new(GtkWindow *win)
 {
     SnEditor *ed = g_new0(SnEditor, 1);
@@ -760,6 +744,9 @@ SnEditor *sn_editor_new(GtkWindow *win)
     gtk_editable_set_alignment(GTK_EDITABLE(ed->title), 0.5);
     g_signal_connect(ed->title, "notify::editing", G_CALLBACK(title_editing), ed);
     adw_header_bar_set_title_widget(ADW_HEADER_BAR(ed->header), ed->title);
+    GtkWidget *back = sn_icon_button("go-previous-symbolic", "返回笔记列表");
+    g_signal_connect(back, "clicked", G_CALLBACK(back_clicked), ed);
+    adw_header_bar_pack_start(ADW_HEADER_BAR(ed->header), back);
     GtkWidget *more = gtk_menu_button_new();
     gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(more), "open-menu-symbolic");
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(more), build_more_menu());
@@ -851,14 +838,17 @@ SnEditor *sn_editor_new(GtkWindow *win)
     ed->toast = adw_toast_overlay_new();
     adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(ed->toast), ed->canvas);
 
-    ed->tview = adw_toolbar_view_new();
-    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(ed->tview), ed->header);
-    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(ed->tview), tbs);
-    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(ed->tview), ed->toast);
-    adw_toolbar_view_set_top_bar_style(ADW_TOOLBAR_VIEW(ed->tview), ADW_TOOLBAR_RAISED);
+    /* header bar + tool bar on top, canvas below */
+    GtkWidget *top = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(top, "sn-topbars");
+    gtk_box_append(GTK_BOX(top), ed->header);
+    gtk_box_append(GTK_BOX(top), tbs);
+    gtk_widget_set_vexpand(ed->toast, TRUE);
+    ed->tview = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(ed->tview), top);
+    gtk_box_append(GTK_BOX(ed->tview), ed->toast);
 
-    ed->page = GTK_WIDGET(adw_navigation_page_new(ed->tview, "笔记"));
-    adw_navigation_page_set_tag(ADW_NAVIGATION_PAGE(ed->page), "editor");
+    ed->page = ed->tview;
     g_object_ref_sink(ed->page);
 
     /* actions */
@@ -906,6 +896,7 @@ SnEditor *sn_editor_new(GtkWindow *win)
 }
 
 GtkWidget *sn_editor_page(SnEditor *ed) { return ed->page; }
+GtkWidget *sn_editor_test_undo_button(SnEditor *ed) { return ed->undo_btn; }
 SnCanvas *sn_editor_canvas(SnEditor *ed) { return SN_CANVAS(ed->canvas); }
 Note *sn_editor_note(SnEditor *ed) { return ed->note; }
 
@@ -916,7 +907,6 @@ void sn_editor_open(SnEditor *ed, Note *n)
     ed->dirty = FALSE;
     ed->last_thumb = 0;
     gtk_editable_set_text(GTK_EDITABLE(ed->title), n->title ? n->title : "");
-    adw_navigation_page_set_title(ADW_NAVIGATION_PAGE(ed->page), n->title && *n->title ? n->title : "笔记");
     sn_canvas_set_note(SN_CANVAS(ed->canvas), n);
     sn_canvas_tool_changed(SN_CANVAS(ed->canvas));
     sync_tools(ed);

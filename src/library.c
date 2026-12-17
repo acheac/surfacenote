@@ -1,5 +1,7 @@
 /* SurfaceNote - notes library (home screen) */
 #include "library.h"
+#include "compat.h"
+#include "app.h"
 #include "render.h"
 #include "settings.h"
 #include <string.h>
@@ -11,7 +13,7 @@ struct _SnLibrary {
     GtkWindow *win;
     SnOpenNoteCb open_cb;
     gpointer open_data;
-    GtkWidget *page, *split, *sidebar, *flow, *stack, *search_entry, *search_bar, *toast, *wtitle;
+    GtkWidget *page, *split, *newfolder, *sidebar, *flow, *stack, *search_entry, *search_bar, *toast, *wtitle;
     GtkWidget *fab, *empty_trash_btn, *empty_page;
     GPtrArray *notes;          /* Note* headers */
     FilterKind fk;
@@ -104,6 +106,35 @@ static void m_trash(Note *n, gpointer d) { n->trashed = GPOINTER_TO_INT(d); }
 static void m_folder(Note *n, gpointer d) { g_free(n->folder); n->folder = g_strdup(d); }
 
 /* ---------------------------------------------------------------- cards */
+static void thumb_draw(GtkDrawingArea *da, cairo_t *cr, int w, int h, gpointer d)
+{
+    cairo_surface_t *img = d;
+    int iw = cairo_image_surface_get_width(img), ih = cairo_image_surface_get_height(img);
+    if (iw <= 0 || ih <= 0 || w <= 0 || h <= 0) return;
+    double r = 8, sc = MAX((double)w / iw, (double)h / ih);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, w - r, r, r, -G_PI / 2, 0);
+    cairo_arc(cr, w - r, h - r, r, 0, G_PI / 2);
+    cairo_arc(cr, r, h - r, r, G_PI / 2, G_PI);
+    cairo_arc(cr, r, r, r, G_PI, 3 * G_PI / 2);
+    cairo_close_path(cr);
+    cairo_clip(cr);
+    cairo_translate(cr, (w - iw * sc) / 2, (h - ih * sc) / 2);
+    cairo_scale(cr, sc, sc);
+    cairo_set_source_surface(cr, img, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_paint(cr);
+}
+
+static GtkWidget *thumb_new(const char *path)
+{
+    cairo_surface_t *img = cairo_image_surface_create_from_png(path);
+    if (cairo_surface_status(img) != CAIRO_STATUS_SUCCESS) { cairo_surface_destroy(img); return NULL; }
+    GtkWidget *da = gtk_drawing_area_new();
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(da), thumb_draw, img, (GDestroyNotify)cairo_surface_destroy);
+    return da;
+}
+
 static void card_menu(SnLibrary *lib, GtkWidget *card, double x, double y);
 
 static void card_right_click(GtkGestureClick *g, int n, double x, double y, SnLibrary *lib)
@@ -127,11 +158,8 @@ static GtkWidget *make_card(SnLibrary *lib, Note *n)
     gtk_widget_add_css_class(frame, "sn-thumb");
     gtk_widget_set_size_request(frame, 168, 224);
     char *tp = note_thumb_path(n->id);
-    GtkWidget *pic;
-    if (g_file_test(tp, G_FILE_TEST_EXISTS)) {
-        pic = gtk_picture_new_for_filename(tp);
-        gtk_picture_set_content_fit(GTK_PICTURE(pic), GTK_CONTENT_FIT_COVER);
-    } else {
+    GtkWidget *pic = g_file_test(tp, G_FILE_TEST_EXISTS) ? thumb_new(tp) : NULL;
+    if (!pic) {
         pic = gtk_image_new_from_icon_name("x-office-document-symbolic");
         gtk_image_set_pixel_size(GTK_IMAGE(pic), 48);
         gtk_widget_add_css_class(pic, "dim-label");
@@ -188,7 +216,7 @@ static GtkWidget *make_card(SnLibrary *lib, Note *n)
 static void popover_closed(GtkPopover *p, gpointer d)
 {
     (void)d;
-    g_idle_add_once((GSourceOnceFunc)gtk_widget_unparent, p);
+    sn_idle_unparent(GTK_WIDGET(p));
 }
 
 static void card_menu(SnLibrary *lib, GtkWidget *card, double x, double y)
@@ -321,14 +349,14 @@ static void row_selected(GtkListBox *lb, GtkListBoxRow *row, SnLibrary *lib)
     else if (!strcmp(key, "trash")) lib->fk = F_TRASH;
     else { lib->fk = F_FOLDER; lib->folder = g_strdup(key + 2); }
     rebuild_cards(lib);
-    if (adw_overlay_split_view_get_collapsed(ADW_OVERLAY_SPLIT_VIEW(lib->split)))
-        adw_overlay_split_view_set_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(lib->split), FALSE);
+    if (adw_flap_get_folded(ADW_FLAP(lib->split)))
+        adw_flap_set_reveal_flap(ADW_FLAP(lib->split), FALSE);
 }
 
 static void rebuild_sidebar(SnLibrary *lib)
 {
     lib->building = TRUE;
-    gtk_list_box_remove_all(GTK_LIST_BOX(lib->sidebar));
+    sn_list_box_clear(GTK_LIST_BOX(lib->sidebar));
     guint all = 0, fav = 0, trash = 0;
     for (guint i = 0; i < lib->notes->len; i++) {
         Note *n = lib->notes->pdata[i];
@@ -385,7 +413,7 @@ static void rebuild_sidebar(SnLibrary *lib)
 
 static void rebuild_cards(SnLibrary *lib)
 {
-    gtk_flow_box_remove_all(GTK_FLOW_BOX(lib->flow));
+    sn_flow_box_clear(GTK_FLOW_BOX(lib->flow));
     g_ptr_array_sort(lib->notes, cmp_notes);
     guint shown = 0;
     for (guint i = 0; i < lib->notes->len; i++) {
@@ -437,9 +465,9 @@ typedef struct { SnLibrary *lib; char *id; GtkWidget *entry; GtkWidget *dd; GStr
 
 static void dlg_ctx_free(DlgCtx *c) { g_free(c->id); g_strfreev(c->folders); g_free(c); }
 
-static void entry_dialog_response(AdwAlertDialog *d, const char *resp, DlgCtx *c)
+static void entry_dialog_response(const char *resp, gpointer data)
 {
-    (void)d;
+    DlgCtx *c = data;
     if (!strcmp(resp, "ok")) {
         const char *t = gtk_editable_get_text(GTK_EDITABLE(c->entry));
         char *v = g_strstrip(g_strdup(t));
@@ -470,24 +498,18 @@ static void entry_dialog_response(AdwAlertDialog *d, const char *resp, DlgCtx *c
 
 static void entry_dialog(SnLibrary *lib, int kind, const char *heading, const char *initial, const char *id)
 {
-    AdwDialog *d = adw_alert_dialog_new(heading, NULL);
-    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "取消", "ok", "确定", NULL);
-    adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "ok", ADW_RESPONSE_SUGGESTED);
-    adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(d), "ok");
-    adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
     DlgCtx *c = g_new0(DlgCtx, 1);
     c->lib = lib; c->id = g_strdup(id); c->kind = kind;
     c->entry = gtk_entry_new();
     gtk_editable_set_text(GTK_EDITABLE(c->entry), initial ? initial : "");
     gtk_entry_set_activates_default(GTK_ENTRY(c->entry), TRUE);
-    adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(d), c->entry);
-    g_signal_connect(d, "response", G_CALLBACK(entry_dialog_response), c);
-    adw_dialog_present(d, GTK_WIDGET(lib->win));
+    sn_alert(lib->win, heading, NULL, c->entry, "ok", "cancel", entry_dialog_response, c,
+             "cancel", "取消", NULL, "ok", "确定", "suggested", NULL);
 }
 
-static void move_response(AdwAlertDialog *d, const char *resp, DlgCtx *c)
+static void move_response(const char *resp, gpointer data)
 {
-    (void)d;
+    DlgCtx *c = data;
     if (!strcmp(resp, "ok")) {
         guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(c->dd));
         const char *f = i == 0 ? "" : c->folders[i];
@@ -516,18 +538,13 @@ static void move_dialog(SnLibrary *lib, const char *id)
     }
     c->dd = gtk_drop_down_new_from_strings((const char *const *)c->folders);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(c->dd), sel);
-    AdwDialog *d = adw_alert_dialog_new("移动到文件夹", NULL);
-    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "取消", "ok", "移动", NULL);
-    adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "ok", ADW_RESPONSE_SUGGESTED);
-    adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
-    adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(d), c->dd);
-    g_signal_connect(d, "response", G_CALLBACK(move_response), c);
-    adw_dialog_present(d, GTK_WIDGET(lib->win));
+    sn_alert(lib->win, "移动到文件夹", NULL, c->dd, "ok", "cancel", move_response, c,
+             "cancel", "取消", NULL, "ok", "移动", "suggested", NULL);
 }
 
-static void purge_response(AdwAlertDialog *d, const char *resp, DlgCtx *c)
+static void purge_response(const char *resp, gpointer data)
 {
-    (void)d;
+    DlgCtx *c = data;
     if (!strcmp(resp, "delete")) {
         for (guint i = 0; i < c->lib->notes->len; i++) {
             Note *n = c->lib->notes->pdata[i];
@@ -541,21 +558,16 @@ static void purge_response(AdwAlertDialog *d, const char *resp, DlgCtx *c)
 
 static void purge_dialog(SnLibrary *lib, const char *id)
 {
-    AdwDialog *d = adw_alert_dialog_new(id ? "永久删除这条笔记？" : "清空回收站？", "此操作无法撤销。");
-    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "取消", "delete", "永久删除", NULL);
-    adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "delete", ADW_RESPONSE_DESTRUCTIVE);
-    adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
     DlgCtx *c = g_new0(DlgCtx, 1);
     c->lib = lib; c->id = g_strdup(id);
-    g_signal_connect(d, "response", G_CALLBACK(purge_response), c);
-    adw_dialog_present(d, GTK_WIDGET(lib->win));
+    sn_alert(lib->win, id ? "永久删除这条笔记？" : "清空回收站？", "此操作无法撤销。", NULL, "cancel", "cancel",
+             purge_response, c, "cancel", "取消", NULL, "delete", "永久删除", "destructive", NULL);
 }
 
 /* ------------------------------------------------------------- actions */
-static void export_done(GObject *src, GAsyncResult *res, gpointer d)
+static void export_done(GFile *f, gpointer d)
 {
     DlgCtx *c = d;
-    GFile *f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, NULL);
     if (f) {
         char *path = g_file_get_path(f), *np = note_path(c->id);
         Note *n = note_load(np, NULL);
@@ -563,7 +575,6 @@ static void export_done(GObject *src, GAsyncResult *res, gpointer d)
         else sn_library_toast(c->lib, "导出失败");
         if (n) { sn_pdf_cache_drop(n); note_free(n); }
         g_free(path); g_free(np);
-        g_object_unref(f);
     }
     dlg_ctx_free(c);
 }
@@ -583,15 +594,12 @@ static void act_note(GSimpleAction *a, GVariant *v, gpointer d)
     else if (!strcmp(name, "restore")) { edit_meta(lib, id, m_trash, GINT_TO_POINTER(0)); sn_library_refresh(lib); sn_library_toast(lib, "已恢复"); }
     else if (!strcmp(name, "purge")) purge_dialog(lib, id);
     else if (!strcmp(name, "export")) {
-        GtkFileDialog *dlg = gtk_file_dialog_new();
         char *t = g_strdup(n->title && *n->title ? n->title : "笔记");
         g_strdelimit(t, "/\\:*?\"<>|", '_');
         char *fn = g_strconcat(t, ".pdf", NULL);
-        gtk_file_dialog_set_initial_name(dlg, fn);
         DlgCtx *c = g_new0(DlgCtx, 1);
         c->lib = lib; c->id = g_strdup(id);
-        gtk_file_dialog_save(dlg, lib->win, NULL, export_done, c);
-        g_object_unref(dlg);
+        sn_file_save(lib->win, "导出为 PDF", fn, export_done, c);
         g_free(t); g_free(fn);
     }
 }
@@ -649,13 +657,11 @@ void sn_library_import_pdf_path(SnLibrary *lib, const char *path)
     lib->open_cb(n, lib->open_data);
 }
 
-static void import_done(GObject *src, GAsyncResult *res, gpointer d)
+static void import_done(GFile *f, gpointer d)
 {
     SnLibrary *lib = d;
-    GFile *f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, NULL);
     if (!f) return;
     char *path = g_file_get_path(f);
-    g_object_unref(f);
     if (path) sn_library_import_pdf_path(lib, path);
     g_free(path);
 }
@@ -664,18 +670,12 @@ static void act_import(GSimpleAction *a, GVariant *v, gpointer d)
 {
     (void)a; (void)v;
     SnLibrary *lib = d;
-    GtkFileDialog *dlg = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dlg, "导入 PDF");
     GtkFileFilter *ff = gtk_file_filter_new();
     gtk_file_filter_set_name(ff, "PDF 文档");
     gtk_file_filter_add_mime_type(ff, "application/pdf");
     gtk_file_filter_add_suffix(ff, "pdf");
-    GListStore *st = g_list_store_new(GTK_TYPE_FILE_FILTER);
-    g_list_store_append(st, ff);
-    gtk_file_dialog_set_filters(dlg, G_LIST_MODEL(st));
-    g_object_unref(st); g_object_unref(ff);
-    gtk_file_dialog_open(dlg, lib->win, NULL, import_done, lib);
-    g_object_unref(dlg);
+    sn_file_open(lib->win, "导入 PDF", ff, import_done, lib);
+    g_object_unref(ff);
 }
 
 static void act_sort(GSimpleAction *a, GVariant *v, gpointer d)
@@ -707,6 +707,7 @@ static gboolean search_shortcut(GtkWidget *w, GVariant *a, gpointer d)
 {
     SnLibrary *lib = d;
     (void)w; (void)a;
+    if (sn_app_editor_visible()) return FALSE;
     gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(lib->search_bar), TRUE);
     gtk_widget_grab_focus(lib->search_entry);
     return TRUE;
@@ -723,11 +724,13 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
     lib->fk = F_ALL;
 
     /* sidebar */
-    GtkWidget *sbview = adw_toolbar_view_new();
+    GtkWidget *sbview = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(sbview, "sn-sidebar");
+    gtk_widget_set_size_request(sbview, 240, -1);
     GtkWidget *sbhead = adw_header_bar_new();
     adw_header_bar_set_title_widget(ADW_HEADER_BAR(sbhead), adw_window_title_new("SurfaceNote", NULL));
     adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(sbhead), FALSE);
-    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(sbview), sbhead);
+    gtk_box_append(GTK_BOX(sbview), sbhead);
     lib->sidebar = gtk_list_box_new();
     gtk_widget_add_css_class(lib->sidebar, "navigation-sidebar");
     g_signal_connect(lib->sidebar, "row-selected", G_CALLBACK(row_selected), lib);
@@ -737,6 +740,7 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
     GtkWidget *sbbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_append(GTK_BOX(sbbox), sbscroll);
     GtkWidget *nf = gtk_button_new();
+    lib->newfolder = nf;
     GtkWidget *nfb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_append(GTK_BOX(nfb), gtk_image_new_from_icon_name("folder-new-symbolic"));
     gtk_box_append(GTK_BOX(nfb), gtk_label_new("新建文件夹"));
@@ -746,10 +750,12 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
     gtk_widget_set_margin_bottom(nf, 6);
     gtk_actionable_set_action_name(GTK_ACTIONABLE(nf), "lib.new-folder");
     gtk_box_append(GTK_BOX(sbbox), nf);
-    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(sbview), sbbox);
+    gtk_widget_set_vexpand(sbbox, TRUE);
+    gtk_box_append(GTK_BOX(sbview), sbbox);
 
     /* content */
-    GtkWidget *cview = adw_toolbar_view_new();
+    GtkWidget *cview = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_hexpand(cview, TRUE);
     GtkWidget *chead = adw_header_bar_new();
     lib->wtitle = adw_window_title_new("全部笔记", "");
     adw_header_bar_set_title_widget(ADW_HEADER_BAR(chead), lib->wtitle);
@@ -783,7 +789,7 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
     gtk_widget_add_css_class(lib->empty_trash_btn, "destructive-action");
     gtk_actionable_set_action_name(GTK_ACTIONABLE(lib->empty_trash_btn), "lib.empty-trash");
     adw_header_bar_pack_end(ADW_HEADER_BAR(chead), lib->empty_trash_btn);
-    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(cview), chead);
+    gtk_box_append(GTK_BOX(cview), chead);
 
     lib->search_bar = gtk_search_bar_new();
     lib->search_entry = gtk_search_entry_new();
@@ -792,7 +798,7 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
     gtk_search_bar_connect_entry(GTK_SEARCH_BAR(lib->search_bar), GTK_EDITABLE(lib->search_entry));
     g_object_bind_property(search_btn, "active", lib->search_bar, "search-mode-enabled", G_BINDING_BIDIRECTIONAL);
     g_signal_connect(lib->search_entry, "search-changed", G_CALLBACK(search_changed), lib);
-    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(cview), lib->search_bar);
+    gtk_box_append(GTK_BOX(cview), lib->search_bar);
 
     lib->flow = gtk_flow_box_new();
     gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(lib->flow), GTK_SELECTION_NONE);
@@ -830,17 +836,21 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
     gtk_overlay_add_overlay(GTK_OVERLAY(ov), lib->fab);
     lib->toast = adw_toast_overlay_new();
     adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(lib->toast), ov);
-    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(cview), lib->toast);
+    gtk_widget_set_vexpand(lib->toast, TRUE);
+    gtk_box_append(GTK_BOX(cview), lib->toast);
 
-    lib->split = adw_overlay_split_view_new();
-    adw_overlay_split_view_set_sidebar(ADW_OVERLAY_SPLIT_VIEW(lib->split), sbview);
-    adw_overlay_split_view_set_content(ADW_OVERLAY_SPLIT_VIEW(lib->split), cview);
-    adw_overlay_split_view_set_max_sidebar_width(ADW_OVERLAY_SPLIT_VIEW(lib->split), 260);
-    g_object_bind_property(sbtoggle, "active", lib->split, "show-sidebar", G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
-    adw_overlay_split_view_set_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(lib->split), TRUE);
+    /* sidebar beside the grid on wide windows, sliding over it on narrow ones */
+    lib->split = adw_flap_new();
+    adw_flap_set_flap(ADW_FLAP(lib->split), sbview);
+    adw_flap_set_separator(ADW_FLAP(lib->split), gtk_separator_new(GTK_ORIENTATION_VERTICAL));
+    adw_flap_set_content(ADW_FLAP(lib->split), cview);
+    adw_flap_set_swipe_to_open(ADW_FLAP(lib->split), FALSE);
+    adw_flap_set_fold_threshold_policy(ADW_FLAP(lib->split), ADW_FOLD_THRESHOLD_POLICY_MINIMUM);
+    g_object_bind_property(sbtoggle, "active", lib->split, "reveal-flap", G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
+    adw_flap_set_reveal_flap(ADW_FLAP(lib->split), TRUE);
 
-    lib->page = GTK_WIDGET(adw_navigation_page_new(lib->split, "笔记"));
-    adw_navigation_page_set_tag(ADW_NAVIGATION_PAGE(lib->page), "library");
+    lib->page = lib->split;
+    g_object_ref_sink(lib->page);
 
     GSimpleActionGroup *ag = g_simple_action_group_new();
     const char *sortv = sn_settings()->sort == SORT_CREATED ? "'created'" : sn_settings()->sort == SORT_TITLE ? "'title'" : "'modified'";
@@ -876,3 +886,4 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
 }
 
 GtkWidget *sn_library_page(SnLibrary *lib) { return lib->page; }
+GtkWidget *sn_library_test_new_folder_button(SnLibrary *lib) { return lib->newfolder; }

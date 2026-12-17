@@ -4,12 +4,12 @@
 #include "library.h"
 #include "editor.h"
 
-#define SN_VERSION "1.0.0"
+#define SN_VERSION "1.0.1"
 
 typedef struct {
     AdwApplication *app;
     GtkWindow *win;
-    AdwNavigationView *nav;
+    GtkWidget *stack;
     SnLibrary *lib;
     SnEditor *ed;
 } SnApp;

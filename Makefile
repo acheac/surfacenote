@@ -9,7 +9,7 @@ PREFIX  ?= /usr
 B       := build
 
 SRC := src/main.c src/model.c src/geom.c src/render.c src/settings.c src/widgets.c src/canvas.c \
-       src/editor.c src/library.c src/selftest.c
+       src/editor.c src/library.c src/selftest.c src/compat.c
 OBJ := $(SRC:src/%.c=$(B)/%.o) $(B)/resources.o
 
 all: $(B)/surfacenote

@@ -1,19 +1,19 @@
 # SurfaceNote 手写笔记
 
-为 **Surface Go + Ubuntu 24.04 LTS** 从零打造的手写笔记应用，交互参照三星笔记（Samsung Notes），核心目标是**触控笔书写延迟尽可能低、笔迹自然**。
+为 **Surface Go + Ubuntu 22.04 LTS**（同样支持 24.04）从零打造的手写笔记应用，交互参照三星笔记（Samsung Notes），核心目标是**触控笔书写延迟尽可能低、笔迹自然**。
 
 ---
 
 ## 一、安装（1 分钟）
 
-1. 在 Surface Go 上打开本仓库的 **Releases** 页面（https://github.com/acheac/surfacenote/releases），下载 `surfacenote_1.0.0_amd64.deb`，默认会保存到「下载」文件夹。
+1. 在 Surface Go 上打开本仓库的 **Releases** 页面（https://github.com/acheac/surfacenote/releases），下载最新版本的 `surfacenote_1.0.1_amd64.deb`，默认会保存到「下载」文件夹。
 2. 在「下载」文件夹空白处右键 →「在终端中打开」，输入：
 
    ```bash
-   sudo apt install ./surfacenote_1.0.0_amd64.deb
+   sudo apt install ./surfacenote_1.0.1_amd64.deb
    ```
 
-   输入开机密码后回车，`apt` 会自动补齐所需的系统组件（Ubuntu 24.04 桌面版一般都已自带）。
+   输入开机密码后回车，`apt` 会自动补齐所需的系统组件（Ubuntu 22.04 / 24.04 桌面版一般都已自带）。
 3. 在应用列表里打开 **「SurfaceNote 手写笔记」**。
 
 卸载：`sudo apt remove surfacenote`（笔记文件不会被删除）。
@@ -112,12 +112,13 @@ sudo apt install libinput-tools && sudo libinput list-devices | grep -i -A3 -E "
 
 ## 七、测试说明
 
-已在 **Ubuntu 24.04.5 LTS（x86_64，与 Surface Go 相同架构）** 的干净环境中完成测试：
+安装包在 **Ubuntu 22.04 LTS**（GTK 4.6、libadwaita 1.1）上编译，并在 22.04 和 24.04 两个系统（x86_64，与 Surface Go 相同架构）的干净环境中完成测试：
 
 - 34 项核心单元测试（形状识别、橡皮擦、套索、撤销、保存读取、损坏文件检测、渲染一致性）
-- 76 项端到端界面测试，分别在 X11、Wayland、2 倍高分屏三种显示环境下全部通过，覆盖：6 种笔、自动形状、两种橡皮擦、套索移动 / 缩放 / 复制粘贴、文字、图片、模板、多页、缩放、手指滚动 / 双指缩放 / 手指书写、全部撤销再重做、保存重开、PDF 导出与导入批注、文件夹 / 收藏 / 回收站
+- 79 项端到端界面测试，分别在 X11、Wayland、2 倍高分屏三种显示环境下全部通过，覆盖：6 种笔、自动形状、两种橡皮擦、套索移动 / 缩放 / 复制粘贴、文字、图片、模板、多页、缩放、手指滚动 / 双指缩放 / 手指书写、全部撤销再重做、保存重开、PDF 导出与导入批注、文件夹 / 收藏 / 回收站
 - 用真实的 X11 鼠标事件驱动程序书写、擦除、撤销、保存
-- 在只装了本 `.deb` 的全新 Ubuntu 24.04 中安装并运行通过（确认依赖完整）
+- 用真实的鼠标键盘事件逐个操作所有对话框：新建文件夹、导入 PDF、导出 PDF、自定义颜色、重命名、移动到文件夹、清空回收站（含取消）
+- 在只装了本 `.deb` 的全新 Ubuntu 22.04 和全新 Ubuntu 24.04 中分别安装并运行以上全部测试，均通过（确认依赖完整）
 
 **无法在这里测试的**：真实的 Surface Go 硬件和 Surface 触控笔（压感、笔尾橡皮擦、侧键、手掌误触）。这部分代码使用的是 GTK 的标准触控笔接口，测试中压感由模拟数据驱动。
 

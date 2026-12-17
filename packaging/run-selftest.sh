@@ -7,13 +7,13 @@ export LANG=C.UTF-8 NO_AT_BRIDGE=1 GTK_A11Y=none
 rm -rf "$out"; mkdir -p "$out"
 case $mode in
   x11|x11-hidpi)
-    Xvfb :99 -screen 0 1800x1200x24 -nolisten tcp >/dev/null 2>&1 & XPID=$!
+    Xvfb :99 -screen 0 1280x860x24 -nolisten tcp >/dev/null 2>&1 & XPID=$!
     sleep 1
-    export DISPLAY=:99 GDK_BACKEND=x11
+    export DISPLAY=:99 GDK_BACKEND=x11 SN_REAL_SHOT=1
     [ $mode = x11-hidpi ] && export GDK_SCALE=2
     ;;
   wayland)
-    weston --backend=headless --width=1800 --height=1200 --socket=wl-sn --idle-time=0 >"$out/weston.log" 2>&1 & XPID=$!
+    weston --backend=$(weston --version | grep -q "weston 9" && echo headless-backend.so || echo headless) --width=1800 --height=1200 --socket=wl-sn --idle-time=0 >"$out/weston.log" 2>&1 & XPID=$!
     sleep 2
     export WAYLAND_DISPLAY=wl-sn GDK_BACKEND=wayland
     ;;

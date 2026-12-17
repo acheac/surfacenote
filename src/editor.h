@@ -9,6 +9,7 @@ typedef struct _SnEditor SnEditor;
 SnEditor *sn_editor_new(GtkWindow *win);
 GtkWidget *sn_editor_page(SnEditor *ed);        /* AdwNavigationPage */
 SnCanvas *sn_editor_canvas(SnEditor *ed);
+GtkWidget *sn_editor_test_undo_button(SnEditor *ed);
 void sn_editor_open(SnEditor *ed, Note *n);      /* takes ownership of n */
 void sn_editor_close(SnEditor *ed);              /* saves and frees the note */
 gboolean sn_editor_save(SnEditor *ed);

@@ -1,4 +1,5 @@
-FROM --platform=linux/amd64 ubuntu:24.04
+ARG UBUNTU=22.04
+FROM --platform=linux/amd64 ubuntu:${UBUNTU}
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential pkg-config libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev \

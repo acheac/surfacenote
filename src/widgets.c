@@ -1,5 +1,6 @@
 /* SurfaceNote - small shared widgets */
 #include "widgets.h"
+#include "compat.h"
 #include <math.h>
 
 const guint32 sn_palette_colors[24] = {
@@ -71,30 +72,24 @@ static void pal_clicked(GtkButton *b, PaletteData *pd)
     pd->cb(c, pd->data);
 }
 
-static void custom_done(GObject *src, GAsyncResult *res, gpointer d)
+static void custom_done(const GdkRGBA *rgba, gpointer d)
 {
     PaletteData *pd = d;
-    GdkRGBA *rgba = gtk_color_dialog_choose_rgba_finish(GTK_COLOR_DIALOG(src), res, NULL);
     if (rgba) {
         guint32 c = 0xFF000000u | ((guint32)lround(rgba->red * 255) << 16) | ((guint32)lround(rgba->green * 255) << 8) |
                     (guint32)lround(rgba->blue * 255);
         pd->cb(c, pd->data);
-        gdk_rgba_free(rgba);
     }
     g_object_unref(pd->root);
 }
 
 static void custom_clicked(GtkButton *b, PaletteData *pd)
 {
-    GtkColorDialog *dlg = gtk_color_dialog_new();
-    gtk_color_dialog_set_with_alpha(dlg, FALSE);
-    gtk_color_dialog_set_title(dlg, "自定义颜色");
     GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(b));
     GtkWidget *pop = gtk_widget_get_ancestor(GTK_WIDGET(b), GTK_TYPE_POPOVER);
     if (pop) gtk_popover_popdown(GTK_POPOVER(pop));
     g_object_ref(pd->root);
-    gtk_color_dialog_choose_rgba(dlg, GTK_IS_WINDOW(root) ? GTK_WINDOW(root) : NULL, NULL, NULL, custom_done, pd);
-    g_object_unref(dlg);
+    sn_color_choose(GTK_IS_WINDOW(root) ? GTK_WINDOW(root) : NULL, "自定义颜色", custom_done, pd);
 }
 
 GtkWidget *sn_palette_new(SnColorCb cb, gpointer data)
