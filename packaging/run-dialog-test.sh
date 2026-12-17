@@ -51,9 +51,9 @@ shot 05_imported
 check "file chooser imported the PDF as a note" "[ \$(ls $NOTES/*.pdf 2>/dev/null | wc -l) -eq 1 ]"
 
 # 3. custom colour dialog from the pen popover
-xdotool mousemove 280 73 click 1; sleep 1    # pen tool is active: opens its popover
+xdotool mousemove 281 81 click 1; sleep 1    # pen tool is active: opens its popover
 shot 06_pen_popover
-xdotool mousemove 232 559 click 1; sleep 2   # 自定义颜色…
+xdotool mousemove 230 682 click 1; sleep 2   # 自定义颜色…
 shot 07_color_dialog
 xdotool mousemove 241 93 click 1; sleep 0.5  # a red swatch (#e01b24)
 xdotool mousemove 437 286 click 1; sleep 1   # Select
@@ -68,16 +68,16 @@ shot 09_library
 check "colour dialog set the pen colour" "grep -qi 'fountain-color=FFE01B24' $out/config/surfacenote/settings.ini"
 
 # 4. rename through the card menu
-xdotool mousemove 374 194 click 3; sleep 1
+xdotool mousemove 374 258 click 3; sleep 1
 shot 10_card_menu
-xdotool mousemove 350 258 click 1; sleep 1.5  # 重命名…
+xdotool mousemove 350 325 click 1; sleep 1.5  # 重命名…
 shot 11_rename_dialog
 xdotool key ctrl+a; xdotool type --delay 40 "Renamed"; xdotool key Return; sleep 1
 check "rename dialog renamed the note" "\"$bin\" --dump $NOTES/*.snote | grep -q 'title=Renamed '"
 
 # 5. move to folder (drop-down inside the dialog)
-xdotool mousemove 374 194 click 3; sleep 1
-xdotool mousemove 370 322 click 1; sleep 1.5  # 移动到文件夹…
+xdotool mousemove 374 258 click 3; sleep 1
+xdotool mousemove 370 389 click 1; sleep 1.5  # 移动到文件夹…
 shot 12_move_dialog
 xdotool mousemove 103 59 click 1; sleep 1      # open the drop-down
 shot 13_dropdown
@@ -87,9 +87,9 @@ shot 14_moved
 check "move dialog put the note into folder 'Work'" "grep -aq 'Work' $NOTES/*.snote"
 
 # 6. recycle bin: trash the note, then empty the bin through the confirmation dialog
-xdotool mousemove 374 194 click 3; sleep 1
-xdotool mousemove 357 386 click 1; sleep 1     # 移到回收站
-xdotool mousemove 70 189 click 1; sleep 1      # sidebar: 回收站
+xdotool mousemove 374 258 click 3; sleep 1
+xdotool mousemove 357 453 click 1; sleep 1     # 移到回收站
+xdotool mousemove 70 232 click 1; sleep 1      # sidebar: 回收站
 shot 15_trash_view
 xdotool mousemove 945 28 click 1; sleep 1.5     # 清空回收站
 shot 16_confirm_dialog

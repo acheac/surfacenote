@@ -29,8 +29,8 @@ $(B)/resources.o: $(B)/resources.c
 $(B)/surfacenote: $(OBJ)
 	$(CC) $(CFLAGS) -o $@ $(OBJ) $(LDLIBS)
 
-$(B)/test_core: tests/test_core.c src/model.c src/geom.c src/render.c $(wildcard src/*.h) | $(B)
-	$(CC) $(CFLAGS) -Isrc -o $@ tests/test_core.c src/model.c src/geom.c src/render.c $(LDLIBS)
+$(B)/test_core: tests/test_core.c src/model.c src/geom.c src/render.c src/settings.c $(wildcard src/*.h) | $(B)
+	$(CC) $(CFLAGS) -Isrc -o $@ tests/test_core.c src/model.c src/geom.c src/render.c src/settings.c $(LDLIBS)
 
 check: $(B)/test_core
 	$(B)/test_core

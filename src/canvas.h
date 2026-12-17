@@ -28,6 +28,8 @@ void sn_canvas_end_selection(SnCanvas *cv);
 void sn_canvas_commit_text(SnCanvas *cv);
 
 int sn_canvas_current_page(SnCanvas *cv);
+/* widget px at the top that are covered by a floating tool bar */
+void sn_canvas_set_top_inset(SnCanvas *cv, double px);
 void sn_canvas_add_page(SnCanvas *cv, int index);   /* -1 = after current */
 gboolean sn_canvas_delete_page(SnCanvas *cv);
 void sn_canvas_clear_page(SnCanvas *cv);

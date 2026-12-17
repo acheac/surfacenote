@@ -13,26 +13,43 @@ static char *selftest_dir;
 SnApp *sn_app(void) { return &A; }
 
 static const char *app_css =
-    ".sn-toolbar { padding: 2px 6px; }\n"
-    "button.sn-tool { min-width: 36px; min-height: 36px; padding: 2px 4px; }\n"
-    "button.sn-tool:checked { background: alpha(@accent_bg_color, 0.18); color: @accent_color; }\n"
-    ".sn-card { padding: 4px; }\n"
-    "flowboxchild { border-radius: 14px; padding: 6px; }\n"
-    "flowboxchild:hover { background: alpha(currentColor, 0.06); }\n"
-    ".sn-thumb { background: white; border-radius: 8px;"
-    "  box-shadow: 0 1px 3px alpha(black, 0.22), 0 0 0 1px alpha(black, 0.06); }\n"
+    /* ---------- editor: one calm surface, Samsung-Notes-like floating tool bar ---------- */
+    ".sn-editor { background-color: #F1F2F4; }\n"
+    "headerbar.sn-edhead { background-color: #F1F2F4; box-shadow: none; }\n"
+    ".sn-floatbar { background-color: alpha(#ffffff, 0.86); border-radius: 26px; padding: 4px 6px;"
+    "  box-shadow: 0 4px 14px alpha(black, 0.10), 0 1px 3px alpha(black, 0.08), 0 0 0 1px alpha(black, 0.05); }\n"
+    ".sn-floatbar scrolledwindow, .sn-floatbar viewport { background: none; }\n"
+    ".sn-toolbar { padding: 0; }\n"
+    ".sn-floatbar button.sn-tool { min-width: 40px; min-height: 40px; padding: 0; margin: 0 1px; border-radius: 20px; }\n"
+    ".sn-floatbar button.sn-tool:hover { background-color: alpha(black, 0.05); }\n"
+    ".sn-floatbar button.sn-tool:checked { background-color: alpha(@accent_bg_color, 0.16); color: @accent_color; }\n"
+    ".sn-floatbar separator { min-width: 1px; margin: 9px 6px; background-color: alpha(black, 0.10); }\n"
+    "popover.sn-pop > contents { border-radius: 20px; padding: 10px 12px; }\n"
+    ".sn-selbar { background-color: alpha(#ffffff, 0.92); color: #202124; border-radius: 18px; padding: 4px 6px;"
+    "  box-shadow: 0 4px 14px alpha(black, 0.14), 0 0 0 1px alpha(black, 0.06); }\n"
+    ".sn-preview { border-radius: 12px; border: 1px solid alpha(currentColor, 0.12); }\n"
+    "button.sn-swatch-btn { padding: 2px; min-width: 30px; min-height: 30px; border-radius: 18px; }\n"
+    /* ---------- library ---------- */
+    ".sn-libcontent { background-color: #F7F7F9; }\n"
+    "headerbar.sn-libhead { background-color: #F7F7F9; box-shadow: none; }\n"
+    ".sn-bigtitle { font-size: 26px; font-weight: 800; }\n"
+    ".sn-bigsub { font-size: 13px; color: alpha(currentColor, 0.55); }\n"
+    ".sn-sidebar { background-color: #EEEFF2; }\n"
+    ".sn-sidebar headerbar { background-color: transparent; box-shadow: none; }\n"
+    ".sn-sidebar list { background: none; }\n"
+    ".sn-sidebar row { border-radius: 12px; margin: 1px 8px; padding: 6px 8px; }\n"
+    ".sn-sidebar row:selected { background-color: alpha(@accent_bg_color, 0.14); color: @accent_color; }\n"
+    ".sn-card { padding: 2px; }\n"
+    "flowboxchild { border-radius: 18px; padding: 8px; }\n"
+    "flowboxchild:hover { background-color: alpha(black, 0.04); }\n"
+    ".sn-thumb { background-color: white; border-radius: 14px;"
+    "  box-shadow: 0 1px 3px alpha(black, 0.10), 0 0 0 1px alpha(black, 0.06); }\n"
+    ".sn-cardtitle { font-weight: 700; margin-top: 4px; }\n"
     ".sn-star { color: #f5b400; }\n"
-    ".sn-tag { background: #e53935; color: white; font-size: 8pt; font-weight: bold; padding: 1px 6px; border-radius: 4px; }\n"
-    ".sn-fab { min-width: 60px; min-height: 60px; border-radius: 30px; box-shadow: 0 3px 10px alpha(black, 0.35); }\n"
-    ".sn-selbar { background: @popover_bg_color; color: @popover_fg_color; border-radius: 12px; padding: 4px;"
-    "  box-shadow: 0 2px 12px alpha(black, 0.3), 0 0 0 1px alpha(black, 0.08); }\n"
-    ".sn-preview { border-radius: 8px; border: 1px solid alpha(currentColor, 0.15); }\n"
-    "button.sn-swatch-btn { padding: 2px; min-width: 30px; min-height: 30px; }\n"
-    ".sn-topbars { background-color: @headerbar_bg_color; color: @headerbar_fg_color;"
-    "  box-shadow: inset 0 -1px @headerbar_shade_color; }\n"
-    ".sn-topbars headerbar { box-shadow: none; }\n"
-    ".sn-sidebar { background-color: shade(@window_bg_color, 0.97); }\n"
-    ".sn-sidebar headerbar { background-color: transparent; }\n";
+    ".sn-tag { background-color: #e53935; color: white; font-size: 8pt; font-weight: bold; padding: 1px 6px; border-radius: 6px; }\n"
+    ".sn-fab { min-width: 64px; min-height: 64px; border-radius: 32px;"
+    "  box-shadow: 0 6px 16px alpha(@accent_bg_color, 0.35), 0 2px 4px alpha(black, 0.18); }\n"
+    ".sn-fab image { -gtk-icon-size: 24px; }\n";
 
 gboolean sn_app_editor_visible(void)
 {
@@ -108,6 +125,8 @@ static void build_ui(GtkApplication *app)
     if (A.win) return;
     GtkIconTheme *theme = gtk_icon_theme_get_for_display(gdk_display_get_default());
     gtk_icon_theme_add_resource_path(theme, "/io/github/surfacenote/SurfaceNote/icons");
+    /* the design (white paper, light chrome) is made for the light style */
+    adw_style_manager_set_color_scheme(adw_style_manager_get_default(), ADW_COLOR_SCHEME_FORCE_LIGHT);
     GtkCssProvider *css = gtk_css_provider_new();
     sn_css_load(css, app_css);
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),

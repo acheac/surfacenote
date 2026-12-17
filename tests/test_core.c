@@ -2,6 +2,7 @@
 #include "model.h"
 #include "geom.h"
 #include "render.h"
+#include "settings.h"
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
@@ -256,11 +257,36 @@ static void test_render(void)
     item_unref(it);
 }
 
+static void test_pressure(void)
+{
+    /* sensitivity 0: constant width for every pen */
+    gboolean flat = TRUE;
+    for (int pen = 0; pen < PEN_N; pen++)
+        for (double p = 0; p <= 1.0001; p += 0.1)
+            if (fabs(sn_pen_pressure_factor((PenType)pen, p, 0) - 1.0) > 1e-9) flat = FALSE;
+    CHECK(flat, "pressure sensitivity 0 gives constant width");
+    /* monotone in pressure and in sensitivity */
+    gboolean mono = TRUE;
+    for (int pen = 0; pen < PEN_N; pen++)
+        for (double p = 0; p < 1.0; p += 0.05)
+            if (sn_pen_pressure_factor((PenType)pen, p + 0.05, 0.5) < sn_pen_pressure_factor((PenType)pen, p, 0.5) - 1e-12) mono = FALSE;
+    CHECK(mono, "width never decreases with more pressure");
+    double f_light = sn_pen_pressure_factor(PEN_FOUNTAIN, 0.15, 0.5), f_mid = sn_pen_pressure_factor(PEN_FOUNTAIN, 0.4, 0.5),
+           f_hard = sn_pen_pressure_factor(PEN_FOUNTAIN, 0.9, 0.5);
+    CHECK(fabs(f_mid - 1.0) < 0.12, "fountain pen: normal writing pressure gives about the set size (x%.2f)", f_mid);
+    CHECK(f_hard / f_light > 1.5 && f_hard / f_light < 3.0, "fountain pen: light vs hard within a calm range (x%.2f)", f_hard / f_light);
+    double b_light = sn_pen_pressure_factor(PEN_BALL, 0.15, 0.5), b_hard = sn_pen_pressure_factor(PEN_BALL, 0.9, 0.5);
+    CHECK(b_hard / b_light < 1.5, "ballpoint stays nearly constant (x%.2f)", b_hard / b_light);
+    CHECK(sn_pen_pressure_factor(PEN_FOUNTAIN, 0.9, 1.0) - sn_pen_pressure_factor(PEN_FOUNTAIN, 0.15, 1.0) >
+          f_hard - f_light, "higher sensitivity widens the range");
+}
+
 int main(void)
 {
     char *tmp = g_dir_make_tmp("sntest-XXXXXX", NULL);
     g_setenv("XDG_DATA_HOME", tmp, TRUE);
     test_shapes();
+    test_pressure();
     test_eraser();
     test_lasso();
     test_undo();

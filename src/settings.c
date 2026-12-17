@@ -1,5 +1,6 @@
 /* SurfaceNote - persistent user settings */
 #include "settings.h"
+#include <math.h>
 #include <string.h>
 
 static SnSettings S;
@@ -30,6 +31,7 @@ static void defaults(void)
     S.shape_mode = FALSE;
     S.pen_only = TRUE;
     S.prediction = TRUE;
+    S.pressure = 0.5;
     S.show_stats = FALSE;
     S.barrel = BARREL_ERASER;
     S.default_tpl = TPL_BLANK;
@@ -74,6 +76,7 @@ SnSettings *sn_settings(void)
         GETB("tools", "shape-mode", S.shape_mode);
         GETB("input", "pen-only", S.pen_only);
         GETB("input", "prediction", S.prediction);
+        GETD("input", "pressure", S.pressure, 0, 1);
         GETB("input", "show-stats", S.show_stats);
         GETI("input", "barrel", barrel, 0, 2);
         S.barrel = barrel;
@@ -120,6 +123,7 @@ void sn_settings_save(void)
     for (int i = 0; i < 6; i++) g_free(rec[i]);
     g_key_file_set_boolean(kf, "input", "pen-only", S.pen_only);
     g_key_file_set_boolean(kf, "input", "prediction", S.prediction);
+    g_key_file_set_double(kf, "input", "pressure", S.pressure);
     g_key_file_set_boolean(kf, "input", "show-stats", S.show_stats);
     g_key_file_set_integer(kf, "input", "barrel", S.barrel);
     g_key_file_set_integer(kf, "page", "template", S.default_tpl);
@@ -174,4 +178,20 @@ const char *sn_pen_icon(PenType pen)
     static const char *icons[PEN_N] = { "sn-ballpen-symbolic", "sn-fountain-symbolic", "sn-pencil-symbolic",
                                         "sn-brush-symbolic", "sn-calligraphy-symbolic", "sn-highlighter-symbolic" };
     return icons[pen];
+}
+
+double sn_pen_pressure_factor(PenType pen, double p, double sens)
+{
+    double lo, hi;
+    switch (pen) {
+    case PEN_HIGHLIGHT: return 1.0;
+    case PEN_BALL: lo = 0.80; hi = 1.20; break;
+    case PEN_PENCIL: lo = 0.65; hi = 1.25; break;
+    case PEN_BRUSH: lo = 0.12; hi = 2.10; break;
+    default: lo = 0.45; hi = 1.45; break;      /* fountain */
+    }
+    double f = pow(CLAMP(p, 0.0, 1.0), 0.65);  /* gamma: light hands still get a usable range */
+    double k = 2.0 * CLAMP(sens, 0.0, 1.0);    /* sens 0.5 -> the ranges above, 0 -> constant */
+    double l = MAX(0.05, 1.0 - (1.0 - lo) * k), h = 1.0 + (hi - 1.0) * k;
+    return l + (h - l) * f;
 }

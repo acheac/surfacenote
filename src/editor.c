@@ -16,7 +16,9 @@ struct _SnEditor {
     GtkWidget *page, *tview, *header, *title, *canvas, *toast;
     GtkWidget *tool_btn[TOOL_N], *pen_img;
     GtkWidget *pop[TOOL_N];
-    GtkWidget *pen_type_btn[PEN_N], *pen_size, *pen_preview;
+    GtkWidget *pen_type_btn[PEN_N], *pen_size, *pen_pressure, *pen_preview, *floatbar;
+    GtkCssProvider *pen_css;
+    guint32 pen_css_color;
     GtkWidget *recent_btn[6], *recent_sw[6];
     GtkWidget *shape_btn, *finger_btn, *fs_btn, *undo_btn, *redo_btn;
     GtkWidget *er_mode[2], *er_size, *tx_size;
@@ -118,16 +120,12 @@ static void preview_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer 
         double p = 0.25 + 0.75 * sin(t * M_PI);
         double ang = atan2(cos(t * 2 * M_PI * 1.3), 1);
         double wd;
-        switch (pen) {
-        case PEN_FOUNTAIN: wd = base * (0.3 + 1.25 * p); break;
-        case PEN_BRUSH: wd = base * (0.08 + 2.0 * pow(p, 1.3)); break;
-        case PEN_CALLI: wd = 2.0 * base * (0.15 + 0.85 * fabs(sin(ang - M_PI / 4))) * (0.75 + 0.4 * p); break;
-        case PEN_PENCIL: wd = base * (0.75 + 0.45 * p); break;
-        case PEN_HIGHLIGHT: wd = base; break;
-        default: wd = base * (0.8 + 0.35 * p);
-        }
+        if (pen == PEN_CALLI) {
+            double f = pow(p, 0.65);
+            wd = 2.0 * base * (0.15 + 0.85 * fabs(sin(ang - M_PI / 4))) * (1.0 - 0.3 * s->pressure + 0.6 * s->pressure * f);
+        } else wd = base * sn_pen_pressure_factor(pen, p, s->pressure);
         wd *= scale;
-        if (i && pen != PEN_BALL && pen != PEN_HIGHLIGHT && pen != PEN_PENCIL) wd = prev * 0.5 + wd * 0.5;
+        if (i && pen == PEN_CALLI) wd = prev * 0.5 + wd * 0.5;
         prev = wd;
         it->pts[i] = (SPoint){ (float)x, (float)y, (float)wd };
     }
@@ -206,6 +204,13 @@ static void pen_size_changed(GtkRange *r, SnEditor *ed)
     if (ed->syncing) return;
     SnSettings *s = sn_settings();
     s->pens[s->pen].size = gtk_range_get_value(r);
+    gtk_widget_queue_draw(ed->pen_preview);
+}
+
+static void pen_pressure_changed(GtkRange *r, SnEditor *ed)
+{
+    if (ed->syncing) return;
+    sn_settings()->pressure = gtk_range_get_value(r) / 100.0;
     gtk_widget_queue_draw(ed->pen_preview);
 }
 
@@ -322,9 +327,20 @@ static void sync_tools(SnEditor *ed)
     for (int i = 0; i < TOOL_N; i++)
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ed->tool_btn[i]), (int)s->tool == i);
     gtk_image_set_from_icon_name(GTK_IMAGE(ed->pen_img), sn_pen_icon(s->pen));
+    guint32 pc = s->pens[s->pen].color & 0xFFFFFF;
+    if (pc != ed->pen_css_color) {
+        double lum = (0.2126 * ((pc >> 16) & 255) + 0.7152 * ((pc >> 8) & 255) + 0.0722 * (pc & 255)) / 255.0;
+        char css[160];
+        if (lum > 0.70) g_snprintf(css, sizeof css, ".sn-pen-tool image { color: inherit; }");
+        else g_snprintf(css, sizeof css, ".sn-pen-tool image, .sn-pen-tool:checked image { color: #%06X; }", pc);
+        sn_css_load(ed->pen_css, css);
+        ed->pen_css_color = pc;
+    }
     for (int i = 0; i < PEN_N; i++)
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ed->pen_type_btn[i]), (int)s->pen == i);
     gtk_range_set_value(GTK_RANGE(ed->pen_size), s->pens[s->pen].size);
+    gtk_range_set_value(GTK_RANGE(ed->pen_pressure), s->pressure * 100);
+    gtk_widget_set_sensitive(ed->pen_pressure, s->pen != PEN_HIGHLIGHT);
     guint32 cur = current_color();
     for (int i = 0; i < 6; i++) {
         sn_swatch_set_color(ed->recent_sw[i], s->recent[i]);
@@ -530,13 +546,14 @@ static GtkWidget *tool_toggle(SnEditor *ed, ToolKind t, const char *icon, const 
     g_object_set_data(G_OBJECT(b), "sn-tool", GINT_TO_POINTER(t));
     g_signal_connect(b, "clicked", G_CALLBACK(tool_clicked), ed);
     ed->tool_btn[t] = b;
-    if (t == TOOL_PEN) ed->pen_img = img;
+    if (t == TOOL_PEN) { ed->pen_img = img; gtk_widget_add_css_class(b, "sn-pen-tool"); }
     return b;
 }
 
 static GtkWidget *popover_for(GtkWidget *parent, GtkWidget *child)
 {
     GtkWidget *p = gtk_popover_new();
+    gtk_widget_add_css_class(p, "sn-pop");
     gtk_popover_set_child(GTK_POPOVER(p), child);
     gtk_widget_set_parent(p, parent);
     return p;
@@ -585,6 +602,13 @@ static GtkWidget *build_pen_popover(SnEditor *ed)
     gtk_scale_set_digits(GTK_SCALE(ed->pen_size), 1);
     g_signal_connect(ed->pen_size, "value-changed", G_CALLBACK(pen_size_changed), ed);
     gtk_box_append(GTK_BOX(box), ed->pen_size);
+    gtk_box_append(GTK_BOX(box), section_label("压感（越大，用力时笔画越粗；0 = 粗细不变）"));
+    ed->pen_pressure = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 5);
+    gtk_scale_set_draw_value(GTK_SCALE(ed->pen_pressure), TRUE);
+    gtk_scale_set_digits(GTK_SCALE(ed->pen_pressure), 0);
+    gtk_scale_add_mark(GTK_SCALE(ed->pen_pressure), 50, GTK_POS_BOTTOM, NULL);
+    g_signal_connect(ed->pen_pressure, "value-changed", G_CALLBACK(pen_pressure_changed), ed);
+    gtk_box_append(GTK_BOX(box), ed->pen_pressure);
     gtk_box_append(GTK_BOX(box), section_label("颜色"));
     gtk_box_append(GTK_BOX(box), sn_palette_new(palette_chosen, ed));
     return box;
@@ -726,6 +750,14 @@ static GMenuModel *build_more_menu(void)
     return G_MENU_MODEL(m);
 }
 
+/* the page starts just below the floating bar; scrolled content slides under it */
+static void floatbar_mapped(GtkWidget *bar, SnEditor *ed)
+{
+    int mh = 0, nh = 0;
+    gtk_widget_measure(bar, GTK_ORIENTATION_VERTICAL, -1, &mh, &nh, NULL, NULL);
+    sn_canvas_set_top_inset(SN_CANVAS(ed->canvas), nh + gtk_widget_get_margin_top(bar) + 6);
+}
+
 static void back_clicked(GtkButton *b, SnEditor *ed) { (void)b; (void)ed; sn_app_close_editor(); }
 
 SnEditor *sn_editor_new(GtkWindow *win)
@@ -739,6 +771,12 @@ SnEditor *sn_editor_new(GtkWindow *win)
 
     /* header */
     ed->header = adw_header_bar_new();
+    gtk_widget_add_css_class(ed->header, "flat");
+    gtk_widget_add_css_class(ed->header, "sn-edhead");
+    ed->pen_css = gtk_css_provider_new();
+    ed->pen_css_color = 0xFFFFFFFF;
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(ed->pen_css),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     ed->title = gtk_editable_label_new("");
     gtk_widget_set_tooltip_text(ed->title, "点击修改标题");
     gtk_editable_set_alignment(GTK_EDITABLE(ed->title), 0.5);
@@ -780,7 +818,7 @@ SnEditor *sn_editor_new(GtkWindow *win)
         GtkWidget *b = gtk_button_new();
         gtk_widget_add_css_class(b, "flat");
         gtk_widget_add_css_class(b, "sn-tool");
-        ed->recent_sw[i] = sn_swatch_new(s->recent[i], 26);
+        ed->recent_sw[i] = sn_swatch_new(s->recent[i], 28);
         gtk_button_set_child(GTK_BUTTON(b), ed->recent_sw[i]);
         g_object_set_data(G_OBJECT(b), "sn-idx", GINT_TO_POINTER(i));
         g_signal_connect(b, "clicked", G_CALLBACK(recent_clicked), ed);
@@ -828,24 +866,32 @@ SnEditor *sn_editor_new(GtkWindow *win)
     ed->pop[TOOL_LASSO] = popover_for(ed->tool_btn[TOOL_LASSO], build_lasso_popover(ed));
     ed->pop[TOOL_TEXT] = popover_for(ed->tool_btn[TOOL_TEXT], build_text_popover(ed));
 
-    /* scrolled toolbar so it never overflows on narrow screens */
+    /* floating, translucent tool bar over the page (scrolls sideways on narrow screens) */
     GtkWidget *tbs = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(tbs), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(tbs), TRUE);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(tbs), TRUE);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(tbs), tb);
-    gtk_widget_add_css_class(tbs, "sn-toolbar-wrap");
+    ed->floatbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(ed->floatbar, "sn-floatbar");
+    gtk_widget_set_halign(ed->floatbar, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(ed->floatbar, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(ed->floatbar, 6);
+    gtk_widget_set_margin_start(ed->floatbar, 8);
+    gtk_widget_set_margin_end(ed->floatbar, 8);
+    gtk_box_append(GTK_BOX(ed->floatbar), tbs);
+    g_signal_connect(ed->floatbar, "map", G_CALLBACK(floatbar_mapped), ed);
 
+    GtkWidget *ov = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(ov), ed->canvas);
+    gtk_overlay_add_overlay(GTK_OVERLAY(ov), ed->floatbar);
     ed->toast = adw_toast_overlay_new();
-    adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(ed->toast), ed->canvas);
-
-    /* header bar + tool bar on top, canvas below */
-    GtkWidget *top = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(top, "sn-topbars");
-    gtk_box_append(GTK_BOX(top), ed->header);
-    gtk_box_append(GTK_BOX(top), tbs);
+    adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(ed->toast), ov);
     gtk_widget_set_vexpand(ed->toast, TRUE);
+
     ed->tview = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_box_append(GTK_BOX(ed->tview), top);
+    gtk_widget_add_css_class(ed->tview, "sn-editor");
+    gtk_box_append(GTK_BOX(ed->tview), ed->header);
     gtk_box_append(GTK_BOX(ed->tview), ed->toast);
 
     ed->page = ed->tview;

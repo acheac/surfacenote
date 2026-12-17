@@ -23,14 +23,14 @@ stroke 150 380 12 3 60
 stroke 150 460 12 3 60
 sleep 1
 import -window root "$out/1_drawn.png"
-xdotool mousemove 322 69 click 1            # eraser tool
+xdotool mousemove 325 81 click 1            # eraser tool
 sleep 0.5
 xdotool mousemove 500 260 mousedown 1
 for i in $(seq 1 40); do xdotool mousemove 500 $((260 + i * 6)); done
 xdotool mouseup 1
 sleep 0.5
 xdotool key ctrl+z; sleep 0.3; xdotool key ctrl+shift+z; sleep 0.3
-xdotool mousemove 277 69 click 1            # back to pen
+xdotool mousemove 281 81 click 1            # back to pen
 xdotool mousemove 150 560 mousedown 1 mousemove 400 560 mousemove 700 600 mouseup 1
 sleep 0.5
 xdotool key ctrl+s

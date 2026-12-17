@@ -6,8 +6,11 @@
  *  - the stroke being drawn is rendered incrementally into a separate set of "active" tiles:
  *    each pen sample only rasterises its own short segment and re-uploads 1-2 small tiles.
  *  - every pen sample is used (motion history / coalesced events are unpacked).
- *  - the newest segment plus a short velocity-based prediction is drawn as a tiny vector
- *    overlay every frame, hiding roughly one frame of display latency.
+ *  - the newest segment plus a prediction of where the pen tip is *now* (quadratic least-squares
+ *    fit of the last ~40 ms of samples, extrapolated ~1.5 frames) is drawn as a tiny vector
+ *    overlay every frame. The compositor pipeline on GNOME is 2-3 frames long; prediction is
+ *    what makes the ink feel attached to the tip, as Windows Ink does.
+ *  - the system cursor is hidden while the pen is down so it never visibly runs ahead of the ink.
  */
 #include "canvas.h"
 #include "compat.h"
@@ -21,9 +24,9 @@
 #define TILE 256
 #define MAX_TILES 240
 #define VIEW_MARGIN 16.0
-#define GAP_R 0.902
-#define GAP_G 0.906
-#define GAP_B 0.918
+#define GAP_R 0.945
+#define GAP_G 0.949
+#define GAP_B 0.957
 
 typedef struct { cairo_surface_t *surf; GdkTexture *tex; guint64 used; } Tile;
 typedef struct { double x, y, p; guint32 t; } Sample;
@@ -56,9 +59,12 @@ struct _SnCanvas {
     guint32 cur_color;
     double cur_base;
     guint32 last_t;
-    double vx, vy;
+    double pf;                       /* smoothed pressure */
+    struct { double x, y, t; } hist[16];   /* recent samples for prediction (page units, s) */
+    int nhist;
     gboolean pred_ok;
-    SPoint pred;
+    SPoint pred_mid, pred;
+    double top_inset;                /* widget px covered by the floating tool bar */
     /* eraser */
     UndoEntry *erase_entry;
     double erase_lx, erase_ly;
@@ -166,8 +172,12 @@ static void clamp_view(SnCanvas *cv)
     double dw = cv->note->doc_w, dh = cv->note->doc_h + ADD_PAGE_H;
     if (dw + 2 * m <= vw) cv->sx = -(vw - dw) / 2;
     else cv->sx = CLAMP(cv->sx, -m, dw - vw + m);
-    double ymax = MAX(0, dh - vh);
-    cv->sy = CLAMP(cv->sy, 0, ymax);
+    /* the top of the first page may scroll up to just below the floating tool bar */
+    double ymin = 0;
+    if (cv->top_inset > 0 && cv->note->pages->len)
+        ymin = MIN(0, PG(cv, 0)->y - (cv->top_inset + 10) / cv->zoom);
+    double ymax = MAX(ymin, dh - vh);
+    cv->sy = CLAMP(cv->sy, ymin, ymax);
     if (!cv->zooming && cv->scale > 0) {
         double d = cv->zoom * cv->scale;
         cv->sx = round(cv->sx * d) / d;
@@ -446,29 +456,88 @@ static void active_redraw_all(SnCanvas *cv)
 }
 
 /* -------------------------------------------------------------- strokes */
-static double pen_width(SnCanvas *cv, double p, double speed, double angle)
+/* Width model (closer to OneNote / Samsung Notes than a "physical" pen):
+ *  - pressure is low-pass filtered (digitiser pressure is noisy and ramps up on contact,
+ *    which otherwise gives blobs and thin "tadpole" starts);
+ *  - a gamma curve gives light hands a usable range;
+ *  - speed does not change the width (it made fast writing look starved);
+ *  - the range is scaled by the user's pressure-sensitivity setting (0 = constant width). */
+static double pen_width(SnCanvas *cv, double p, double angle)
 {
-    double b = cv->cur_base;
+    double b = cv->cur_base, sens = CLAMP(sn_settings()->pressure, 0.0, 1.0);
     guint n = cv->cur->len;
-    double prev = n ? g_array_index(cv->cur, SPoint, n - 1).w : 0;
-    p = CLAMP(p, 0.05, 1.0);
-    double target;
-    switch (cv->cur_pen) {
-    case PEN_BALL: return b * (0.8 + 0.35 * p);
-    case PEN_PENCIL: return b * (0.75 + 0.45 * p);
-    case PEN_HIGHLIGHT: return b;
-    case PEN_FOUNTAIN:
-        target = b * (0.3 + 1.25 * p) * CLAMP(1.15 - speed / 2000.0, 0.7, 1.15);
-        return n ? prev * 0.5 + target * 0.5 : target;
-    case PEN_BRUSH:
-        target = b * (0.08 + 2.0 * pow(p, 1.3));
-        return n ? prev * 0.55 + target * 0.45 : target;
-    case PEN_CALLI:
-        if (!n) return b * 0.9;
-        target = 2.0 * b * (0.15 + 0.85 * fabs(sin(angle - M_PI / 4))) * (0.75 + 0.4 * p);
-        return prev * 0.5 + target * 0.5;
-    default: return b;
+    p = CLAMP(p, 0.0, 1.0);
+    if (n == 0) cv->pf = p;
+    else if (n < 4) cv->pf = MAX(cv->pf + (p - cv->pf) * 0.5, p);   /* no thin start */
+    else cv->pf += (p - cv->pf) * 0.35;
+    if (cv->cur_pen == PEN_CALLI) {
+        double f = pow(CLAMP(cv->pf, 0.0, 1.0), 0.65);
+        double nib = n ? 0.15 + 0.85 * fabs(sin(angle - M_PI / 4)) : 0.9;
+        double target = 2.0 * b * nib * (1.0 - 0.3 * sens + 0.6 * sens * f);
+        return n ? g_array_index(cv->cur, SPoint, n - 1).w * 0.5 + target * 0.5 : target;
     }
+    return b * sn_pen_pressure_factor(cv->cur_pen, cv->pf, sens);
+}
+
+/* Predict where the pen tip is now: least-squares fit x(t), y(t) = a + b t + c t^2 over the
+ * last ~40 ms, extrapolated by `horizon`. Acceleration is damped so turns don't overshoot. */
+static gboolean predict_tip(SnCanvas *cv, double horizon, double *px, double *py, double *mx, double *my)
+{
+    int n = cv->nhist;
+    if (n < 3) return FALSE;
+    double tn = cv->hist[n - 1].t;
+    int i0 = n - 1;
+    while (i0 > 0 && tn - cv->hist[i0 - 1].t <= 0.040 && n - i0 < 8) i0--;
+    int m = n - i0;
+    if (m < 3) { i0 = MAX(0, n - 3); m = n - i0; }
+    double S[5] = { 0 }, X[3] = { 0 }, Y[3] = { 0 };
+    for (int i = i0; i < n; i++) {
+        double t = cv->hist[i].t - tn, tp = 1;
+        double dx = cv->hist[i].x - cv->hist[n - 1].x, dy = cv->hist[i].y - cv->hist[n - 1].y;
+        for (int k = 0; k < 5; k++) { S[k] += tp; if (k < 3) { X[k] += tp * dx; Y[k] += tp * dy; } tp *= t; }
+    }
+    double span = tn - cv->hist[i0].t;
+    if (span < 0.004) return FALSE;
+    /* solve [S0 S1 S2; S1 S2 S3; S2 S3 S4] [a b c] = X (and Y); fall back to linear if singular */
+    double A[3][3] = { { S[0], S[1], S[2] }, { S[1], S[2], S[3] }, { S[2], S[3], S[4] } };
+    double det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+                 A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+    double vx, vy, ax = 0, ay = 0;
+    if (m >= 4 && fabs(det) > 1e-18) {
+        double co[3][2];
+        for (int c = 0; c < 2; c++) {
+            const double *R = c ? Y : X;
+            double d1 = R[0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (R[1] * A[2][2] - A[1][2] * R[2]) +
+                        A[0][2] * (R[1] * A[2][1] - A[1][1] * R[2]);
+            double d2 = A[0][0] * (R[1] * A[2][2] - A[1][2] * R[2]) - R[0] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+                        A[0][2] * (A[1][0] * R[2] - R[1] * A[2][0]);
+            double d3 = A[0][0] * (A[1][1] * R[2] - R[1] * A[2][1]) - A[0][1] * (A[1][0] * R[2] - R[1] * A[2][0]) +
+                        R[0] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+            co[0][c] = d1 / det; co[1][c] = d2 / det; co[2][c] = d3 / det;
+        }
+        vx = co[1][0]; vy = co[1][1]; ax = 2 * co[2][0]; ay = 2 * co[2][1];
+    } else {
+        double dl = S[0] * S[2] - S[1] * S[1];
+        if (fabs(dl) < 1e-18) return FALSE;
+        vx = (S[0] * X[1] - S[1] * X[0]) / dl;
+        vy = (S[0] * Y[1] - S[1] * Y[0]) / dl;
+    }
+    double v = hypot(vx, vy);
+    if (v * cv->zoom < 40) return FALSE;              /* nearly still: never extrapolate */
+    double h = horizon;
+    if (vx * ax + vy * ay < 0) h *= 0.6;              /* decelerating: about to stop or turn */
+    /* keep the acceleration term below half the velocity term */
+    double acc = hypot(ax, ay) * h * 0.5, vel = v;
+    if (acc > 0.5 * vel) { ax *= 0.5 * vel / acc; ay *= 0.5 * vel / acc; }
+    double ex = vx * h + 0.5 * ax * h * h, ey = vy * h + 0.5 * ay * h * h;
+    double len = hypot(ex, ey), maxlen = 46.0 / cv->zoom;
+    if (len > maxlen) { ex *= maxlen / len; ey *= maxlen / len; }
+    double hh = h * 0.5;
+    double qx = vx * hh + 0.5 * ax * hh * hh, qy = vy * hh + 0.5 * ay * hh * hh;
+    if (len > maxlen) { qx *= maxlen / len; qy *= maxlen / len; }
+    *px = cv->hist[n - 1].x + ex; *py = cv->hist[n - 1].y + ey;
+    *mx = cv->hist[n - 1].x + qx; *my = cv->hist[n - 1].y + qy;
+    return TRUE;
 }
 
 static void stroke_add(SnCanvas *cv, double wx, double wy, double p, guint32 t)
@@ -476,42 +545,35 @@ static void stroke_add(SnCanvas *cv, double wx, double wy, double p, guint32 t)
     Page *pg = PG(cv, cv->cur_page);
     double lx = w2dx(cv, wx) - pg->x, ly = w2dy(cv, wy) - pg->y;
     guint n = cv->cur->len;
-    double speed = 0, angle = 0;
+    double angle = 0;
+    /* timestamps: GDK times are ms; samples sharing a ms are spread out evenly */
+    double ts = t / 1000.0;
+    if (cv->nhist && ts <= cv->hist[cv->nhist - 1].t) ts = cv->hist[cv->nhist - 1].t + 0.0005;
     if (n) {
         SPoint *last = &g_array_index(cv->cur, SPoint, n - 1);
         double dx = lx - last->x, dy = ly - last->y, dist = hypot(dx, dy);
         if (dist * cv->dpu_r < 0.6) return;
-        guint32 dt = t >= cv->last_t ? t - cv->last_t : 0;
-        double dts = MAX(dt, 1) / 1000.0;
-        speed = dist / dts;
         angle = atan2(dy, dx);
-        if (dt > 0) {
-            double ivx = dx / dts, ivy = dy / dts;
-            cv->vx = n > 1 ? cv->vx * 0.4 + ivx * 0.6 : ivx;
-            cv->vy = n > 1 ? cv->vy * 0.4 + ivy * 0.6 : ivy;
-        }
     }
-    SPoint sp = { (float)lx, (float)ly, (float)pen_width(cv, p, speed, angle) };
+    if (cv->nhist == G_N_ELEMENTS(cv->hist)) {
+        memmove(cv->hist, cv->hist + 1, sizeof(cv->hist[0]) * (G_N_ELEMENTS(cv->hist) - 1));
+        cv->nhist--;
+    }
+    cv->hist[cv->nhist].x = lx; cv->hist[cv->nhist].y = ly; cv->hist[cv->nhist].t = ts;
+    cv->nhist++;
+    SPoint sp = { (float)lx, (float)ly, (float)pen_width(cv, p, angle) };
     g_array_append_val(cv->cur, sp);
     cv->last_t = t;
     n = cv->cur->len;
     if (n == 1) active_draw(cv, 0);
     else if (n >= 3) active_draw(cv, n - 2);
-    /* prediction of where the pen is now (hides ~1 frame of latency) */
+    /* prediction of where the pen tip is now (hides the compositor's frames of latency) */
     cv->pred_ok = FALSE;
-    if (sn_settings()->prediction && n >= 3) {
-        double v = hypot(cv->vx, cv->vy);
-        if (v > 20) {
-            double horizon = 0.014;
-            double len = v * horizon, maxlen = 28.0 / cv->zoom;
-            SPoint *a = &g_array_index(cv->cur, SPoint, n - 2), *b = &g_array_index(cv->cur, SPoint, n - 1);
-            maxlen = MIN(maxlen, 3.0 * hypot(b->x - a->x, b->y - a->y) + 2.0 / cv->zoom);
-            if (len > maxlen) len = maxlen;
-            cv->pred.x = (float)(sp.x + cv->vx / v * len);
-            cv->pred.y = (float)(sp.y + cv->vy / v * len);
-            cv->pred.w = sp.w * 0.85f;
-            cv->pred_ok = TRUE;
-        }
+    double px, py, mx, my;
+    if (sn_settings()->prediction && n >= 3 && predict_tip(cv, 0.026, &px, &py, &mx, &my)) {
+        cv->pred_mid = (SPoint){ (float)mx, (float)my, sp.w };
+        cv->pred = (SPoint){ (float)px, (float)py, sp.w };
+        cv->pred_ok = TRUE;
     }
 }
 
@@ -526,10 +588,11 @@ static void stroke_begin(SnCanvas *cv, double wx, double wy, double p, guint32 t
     cv->cur_page = note_page_at(cv->note, w2dy(cv, wy));
     g_array_set_size(cv->cur, 0);
     g_hash_table_remove_all(cv->atiles);
-    cv->vx = cv->vy = 0;
+    cv->nhist = 0;
     cv->pred_ok = FALSE;
     cv->last_t = t;
     cv->mode = M_DRAW;
+    gtk_widget_set_cursor_from_name(GTK_WIDGET(cv), "none");
     stroke_add(cv, wx, wy, p, t);
 }
 
@@ -539,6 +602,7 @@ static void stroke_cancel(SnCanvas *cv)
     g_hash_table_remove_all(cv->atiles);
     cv->pred_ok = FALSE;
     cv->mode = M_IDLE;
+    update_cursor(cv);
     gtk_widget_queue_draw(GTK_WIDGET(cv));
 }
 
@@ -547,6 +611,7 @@ static void stroke_end(SnCanvas *cv)
     guint n = cv->cur->len;
     cv->mode = M_IDLE;
     cv->pred_ok = FALSE;
+    update_cursor(cv);
     if (!n) return;
     Item *it = item_new(ITEM_STROKE);
     it->pen = cv->cur_pen;
@@ -978,11 +1043,18 @@ static gboolean text_key(GtkEventControllerKey *k, guint keyval, guint code, Gdk
 }
 
 /* ------------------------------------------------------------ pages */
+void sn_canvas_set_top_inset(SnCanvas *cv, double px)
+{
+    cv->top_inset = MAX(0, px);
+    clamp_view(cv);
+    gtk_widget_queue_draw(GTK_WIDGET(cv));
+}
+
 int sn_canvas_current_page(SnCanvas *cv)
 {
     if (!cv->note) return 0;
     int H = gtk_widget_get_height(GTK_WIDGET(cv));
-    return note_page_at(cv->note, cv->sy + (H / 3.0) / cv->zoom);
+    return note_page_at(cv->note, cv->sy + (cv->top_inset + (H - cv->top_inset) / 3.0) / cv->zoom);
 }
 
 static gboolean add_page_hit(SnCanvas *cv, double wx, double wy)
@@ -995,7 +1067,7 @@ static gboolean add_page_hit(SnCanvas *cv, double wx, double wy)
 void sn_canvas_scroll_to_page(SnCanvas *cv, int page)
 {
     if (!cv->note || page < 0 || (guint)page >= cv->note->pages->len) return;
-    cv->sy = PG(cv, page)->y - PAGE_GAP / 2;
+    cv->sy = cv->top_inset > 0 ? PG(cv, page)->y - (cv->top_inset + 10) / cv->zoom : PG(cv, page)->y - PAGE_GAP / 2;
     mark_scrolled(cv);
     view_changed(cv);
 }
@@ -1618,8 +1690,8 @@ static void draw_live_tip(SnCanvas *cv, GtkSnapshot *s, int W, int H)
         y0 = MIN(y0, p[n - 3].y); y1 = MAX(y1, p[n - 3].y);
     }
     if (cv->pred_ok) {
-        x0 = MIN(x0, cv->pred.x); x1 = MAX(x1, cv->pred.x);
-        y0 = MIN(y0, cv->pred.y); y1 = MAX(y1, cv->pred.y);
+        x0 = MIN(x0, MIN(cv->pred.x, cv->pred_mid.x)); x1 = MAX(x1, MAX(cv->pred.x, cv->pred_mid.x));
+        y0 = MIN(y0, MIN(cv->pred.y, cv->pred_mid.y)); y1 = MAX(y1, MAX(cv->pred.y, cv->pred_mid.y));
     }
     mw = mw * 0.5 + 2;
     graphene_rect_t b;
@@ -1634,8 +1706,9 @@ static void draw_live_tip(SnCanvas *cv, GtkSnapshot *s, int W, int H)
     double d = cv->zoom * cv->scale;
     if (n >= 2) sn_path_segment(cr, p, n, n - 1, FALSE, d);
     if (cv->pred_ok) {
-        SPoint seg[2] = { p[n - 1], cv->pred };
-        sn_path_segment(cr, seg, 2, 1, TRUE, d);
+        SPoint seg[3] = { p[n - 1], cv->pred_mid, cv->pred };
+        sn_path_segment(cr, seg, 3, 1, TRUE, d);
+        sn_path_segment(cr, seg, 3, 2, TRUE, d);
     }
     sn_set_color(cr, cv->cur_color, TRUE);
     cairo_fill(cr);
@@ -1814,7 +1887,7 @@ static void sn_canvas_snapshot(GtkWidget *w, GtkSnapshot *s)
         g_snprintf(buf, sizeof buf, "%.0f fps · 输入→绘制 %.1f ms · 帧 %.2f ms (max %.1f) · 采样 %.1f µs · 缩放 %.0f%% · 瓦片 %u",
                    st.fps, st.input_to_snap_ms_avg, st.snap_ms_avg, st.snap_ms_max, st.sample_us_avg,
                    cv->zoom_rel * 100, st.tiles);
-        draw_overlay_text(cv, s, buf, W / 2.0, 14, TRUE);
+        draw_overlay_text(cv, s, buf, W / 2.0, cv->top_inset + 10, TRUE);
     }
 
     tiles_evict(cv);
@@ -2056,7 +2129,7 @@ void sn_canvas_set_note(SnCanvas *cv, Note *n)
     g_hash_table_remove_all(cv->atiles);
     g_hash_table_remove_all(cv->touches);
     cv->zoom_rel = 1.0;
-    cv->sx = 0; cv->sy = 0;
+    cv->sx = 0; cv->sy = -1e9;   /* clamp_view puts the first page just below the tool bar */
     cv->dpu_r = 0;
     cv->last_w = -1;
     if (n) clamp_view(cv);

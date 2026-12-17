@@ -155,7 +155,8 @@ static int s_pens(void)
             for (guint k = 0; k < it->npts; k++) { wmin = MIN(wmin, it->pts[k].w); wmax = MAX(wmax, it->pts[k].w); }
     }
     CHECK(pts_ok, "every stroke kept its samples (>=100 points each)");
-    CHECK(wmax / MAX(wmin, 1e-3) > 2.0, "fountain pen width follows pressure (%.2f .. %.2f pt)", wmin, wmax);
+    CHECK(wmax / MAX(wmin, 1e-3) > 1.4 && wmax / MAX(wmin, 1e-3) < 3.5,
+          "fountain pen width follows pressure, within a calm range (%.2f .. %.2f pt)", wmin, wmax);
     Item *hl = PAGE(0)->items->pdata[PEN_HIGHLIGHT];
     CHECK(((hl->color >> 24) & 255) < 128, "highlighter is translucent (alpha %u)", (hl->color >> 24) & 255);
     sn_editor_sync_tools(sn_app()->ed);
