@@ -550,11 +550,34 @@ static GtkWidget *tool_toggle(SnEditor *ed, ToolKind t, const char *icon, const 
     return b;
 }
 
-static GtkWidget *popover_for(GtkWidget *parent, GtkWidget *child)
+/* On a small or 2x-scaled screen (Surface Go: ~900x600 logical) a tall popover would be cut off,
+ * so every popover scrolls and is capped to the space left in the window below the tool bar. */
+static void pop_fit(GtkPopover *p, gpointer sw)
+{
+    GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(p));
+    int h = root ? gtk_widget_get_height(GTK_WIDGET(root)) : 0;
+    int maxh = h > 0 ? MAX(160, h - 150) : 600;
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sw), maxh);
+}
+
+static GtkWidget *popover_new_scrolling(GtkWidget *child)
 {
     GtkWidget *p = gtk_popover_new();
     gtk_widget_add_css_class(p, "sn-pop");
-    gtk_popover_set_child(GTK_POPOVER(p), child);
+    GtkWidget *sw = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sw), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(sw), TRUE);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(sw), TRUE);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sw), 600);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sw), child);
+    gtk_popover_set_child(GTK_POPOVER(p), sw);
+    g_signal_connect(p, "show", G_CALLBACK(pop_fit), sw);
+    return p;
+}
+
+static GtkWidget *popover_for(GtkWidget *parent, GtkWidget *child)
+{
+    GtkWidget *p = popover_new_scrolling(child);
     gtk_widget_set_parent(p, parent);
     return p;
 }
@@ -567,9 +590,20 @@ static GtkWidget *section_label(const char *t)
     return l;
 }
 
+static GtkWidget *slider_row(const char *label, GtkWidget *scale)
+{
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *l = section_label(label);
+    gtk_widget_set_size_request(l, 44, -1);
+    gtk_box_append(GTK_BOX(row), l);
+    gtk_widget_set_hexpand(scale, TRUE);
+    gtk_box_append(GTK_BOX(row), scale);
+    return row;
+}
+
 static GtkWidget *build_pen_popover(SnEditor *ed)
 {
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_set_margin_start(box, 8); gtk_widget_set_margin_end(box, 8);
     gtk_widget_set_margin_top(box, 8); gtk_widget_set_margin_bottom(box, 8);
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
@@ -592,25 +626,34 @@ static GtkWidget *build_pen_popover(SnEditor *ed)
     }
     gtk_box_append(GTK_BOX(box), row);
     ed->pen_preview = gtk_drawing_area_new();
-    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(ed->pen_preview), 64);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(ed->pen_preview), 44);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(ed->pen_preview), preview_draw, ed, NULL);
     gtk_widget_add_css_class(ed->pen_preview, "sn-preview");
     gtk_box_append(GTK_BOX(box), ed->pen_preview);
-    gtk_box_append(GTK_BOX(box), section_label("粗细"));
+    /* label and slider share a row so the whole popover fits a 2x-scaled Surface Go screen (~600 px high) */
     ed->pen_size = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 1, 30, 0.5);
     gtk_scale_set_draw_value(GTK_SCALE(ed->pen_size), TRUE);
+    gtk_scale_set_value_pos(GTK_SCALE(ed->pen_size), GTK_POS_RIGHT);
     gtk_scale_set_digits(GTK_SCALE(ed->pen_size), 1);
     g_signal_connect(ed->pen_size, "value-changed", G_CALLBACK(pen_size_changed), ed);
-    gtk_box_append(GTK_BOX(box), ed->pen_size);
-    gtk_box_append(GTK_BOX(box), section_label("压感（越大，用力时笔画越粗；0 = 粗细不变）"));
+    gtk_box_append(GTK_BOX(box), slider_row("粗细", ed->pen_size));
     ed->pen_pressure = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 5);
     gtk_scale_set_draw_value(GTK_SCALE(ed->pen_pressure), TRUE);
+    gtk_scale_set_value_pos(GTK_SCALE(ed->pen_pressure), GTK_POS_RIGHT);
     gtk_scale_set_digits(GTK_SCALE(ed->pen_pressure), 0);
     gtk_scale_add_mark(GTK_SCALE(ed->pen_pressure), 50, GTK_POS_BOTTOM, NULL);
     g_signal_connect(ed->pen_pressure, "value-changed", G_CALLBACK(pen_pressure_changed), ed);
-    gtk_box_append(GTK_BOX(box), ed->pen_pressure);
+    GtkWidget *pv = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(pv), slider_row("压感", ed->pen_pressure));
+    GtkWidget *hint = gtk_label_new("越大，用力时笔画越粗；0 = 粗细不变");
+    gtk_widget_add_css_class(hint, "caption");
+    gtk_widget_add_css_class(hint, "dim-label");
+    gtk_widget_set_halign(hint, GTK_ALIGN_START);
+    gtk_widget_set_margin_start(hint, 52);
+    gtk_box_append(GTK_BOX(pv), hint);
+    gtk_box_append(GTK_BOX(box), pv);
     gtk_box_append(GTK_BOX(box), section_label("颜色"));
-    gtk_box_append(GTK_BOX(box), sn_palette_new(palette_chosen, ed));
+    gtk_box_append(GTK_BOX(box), sn_palette_new_cols(palette_chosen, ed, 12));
     return box;
 }
 
@@ -846,8 +889,7 @@ SnEditor *sn_editor_new(GtkWindow *win)
     gtk_widget_set_tooltip_text(pagebtn, "页面：模板 / 纸张颜色 / 添加或删除页面");
     gtk_widget_add_css_class(pagebtn, "flat");
     gtk_widget_add_css_class(pagebtn, "sn-tool");
-    GtkWidget *pagepop = gtk_popover_new();
-    gtk_popover_set_child(GTK_POPOVER(pagepop), build_page_popover(ed));
+    GtkWidget *pagepop = popover_new_scrolling(build_page_popover(ed));
     g_signal_connect(pagepop, "show", G_CALLBACK(page_pop_show), ed);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(pagebtn), pagepop);
     gtk_box_append(GTK_BOX(center), pagebtn);

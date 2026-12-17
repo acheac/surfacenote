@@ -454,6 +454,22 @@ static int s_touch(void)
     sn_canvas_test_touch(cv, SN_IN_UP, 0, 300, 200, T);
     CHECK(sn_canvas_get_scroll_y(cv) > sy0 + 100, "one-finger drag scrolls (%.0f -> %.0f)", sy0, sn_canvas_get_scroll_y(cv));
     CHECK(n_items(0) + n_items(1) > 0, "finger did not draw with pen-only mode");
+    /* palm rejection: a finger is ignored while the pen hovers, but a "pen near" flag whose
+     * proximity-out never arrived must not block fingers for good */
+    double sy1 = sn_canvas_get_scroll_y(cv);
+    sn_canvas_test_pen_seen(cv, TRUE, 0.1);
+    sn_canvas_test_touch_raw(cv, SN_IN_DOWN, 4, 300, 200, T);
+    for (int i = 1; i <= 10; i++) { T += 10; sn_canvas_test_touch_raw(cv, SN_IN_MOVE, 4, 300, 200 + 15 * i, T); }
+    sn_canvas_test_touch_raw(cv, SN_IN_UP, 4, 300, 350, T);
+    CHECK(fabs(sn_canvas_get_scroll_y(cv) - sy1) < 1, "palm is ignored while the pen hovers");
+    sn_canvas_test_pen_seen(cv, TRUE, 3.0);
+    sn_canvas_test_touch_raw(cv, SN_IN_DOWN, 5, 300, 200, T);
+    for (int i = 1; i <= 10; i++) { T += 10; sn_canvas_test_touch_raw(cv, SN_IN_MOVE, 5, 300, 200 + 15 * i, T); }
+    T += 200;
+    sn_canvas_test_touch_raw(cv, SN_IN_UP, 5, 300, 350, T);
+    CHECK(sn_canvas_get_scroll_y(cv) < sy1 - 50, "finger scrolls again when the pen's proximity-out was lost (%.0f -> %.0f)",
+          sy1, sn_canvas_get_scroll_y(cv));
+    sn_canvas_test_pen_seen(cv, FALSE, 10.0);
     double z0 = sn_canvas_get_zoom_rel(cv);
     sn_canvas_test_touch(cv, SN_IN_DOWN, 1, 300, 300, T);
     sn_canvas_test_touch(cv, SN_IN_DOWN, 2, 400, 300, T);

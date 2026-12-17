@@ -94,6 +94,11 @@ static void custom_clicked(GtkButton *b, PaletteData *pd)
 
 GtkWidget *sn_palette_new(SnColorCb cb, gpointer data)
 {
+    return sn_palette_new_cols(cb, data, 6);
+}
+
+GtkWidget *sn_palette_new_cols(SnColorCb cb, gpointer data, int cols)
+{
     GtkWidget *grid = gtk_grid_new();
     gtk_grid_set_row_spacing(GTK_GRID(grid), 2);
     gtk_grid_set_column_spacing(GTK_GRID(grid), 2);
@@ -107,11 +112,11 @@ GtkWidget *sn_palette_new(SnColorCb cb, gpointer data)
         gtk_button_set_child(GTK_BUTTON(b), sn_swatch_new(sn_palette_colors[i], 26));
         g_object_set_data(G_OBJECT(b), "sn-color", GUINT_TO_POINTER(sn_palette_colors[i]));
         g_signal_connect(b, "clicked", G_CALLBACK(pal_clicked), pd);
-        gtk_grid_attach(GTK_GRID(grid), b, i % 6, i / 6, 1, 1);
+        gtk_grid_attach(GTK_GRID(grid), b, i % cols, i / cols, 1, 1);
     }
     GtkWidget *custom = gtk_button_new_with_label("自定义颜色…");
     gtk_widget_add_css_class(custom, "flat");
     g_signal_connect(custom, "clicked", G_CALLBACK(custom_clicked), pd);
-    gtk_grid_attach(GTK_GRID(grid), custom, 0, 4, 6, 1);
+    gtk_grid_attach(GTK_GRID(grid), custom, 0, (24 + cols - 1) / cols, cols, 1);
     return grid;
 }

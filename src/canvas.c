@@ -1304,7 +1304,9 @@ static void touch_event(SnCanvas *cv, SnInPhase ph, gpointer seq, double x, doub
     gint64 now = g_get_monotonic_time();
     SnSettings *s = sn_settings();
     if (ph == SN_IN_DOWN) {
-        gboolean pen_near = cv->pen_prox || now - cv->last_pen_us < 500000 ||
+        /* proximity-out is not always delivered to the canvas (X11 sends none; on Wayland it goes to
+         * whatever widget the pen was over), so a stale "pen near" flag must expire on its own */
+        gboolean pen_near = (cv->pen_prox && now - cv->last_pen_us < 2000000) || now - cv->last_pen_us < 500000 ||
                             (cv->mode != M_IDLE && cv->mode_src != SRC_TOUCH);
         if (pen_near) return; /* palm rejection */
         if (cv->kin_id) { gtk_widget_remove_tick_callback(GTK_WIDGET(cv), cv->kin_id); cv->kin_id = 0; }
@@ -2305,6 +2307,19 @@ void sn_canvas_test_touch(SnCanvas *cv, SnInPhase ph, int id, double x, double y
 {
     cv->pen_prox = FALSE;
     cv->last_pen_us = 0;
+    touch_event(cv, ph, GINT_TO_POINTER(id + 1), x, y, t, FALSE);
+}
+
+/* pretend the pen was last seen `ago` seconds ago, with the proximity flag left as given */
+void sn_canvas_test_pen_seen(SnCanvas *cv, gboolean prox, double ago)
+{
+    cv->pen_prox = prox;
+    cv->last_pen_us = g_get_monotonic_time() - (gint64)(ago * 1e6);
+}
+
+/* a touch event that keeps the pen state set by sn_canvas_test_pen_seen() */
+void sn_canvas_test_touch_raw(SnCanvas *cv, SnInPhase ph, int id, double x, double y, guint32 t)
+{
     touch_event(cv, ph, GINT_TO_POINTER(id + 1), x, y, t, FALSE);
 }
 
