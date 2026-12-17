@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/surfacenote/SurfaceNote/icons/scalable/actions">
+    <file>sn-ballpen-symbolic.svg</file>
+    <file>sn-brush-symbolic.svg</file>
+    <file>sn-calligraphy-symbolic.svg</file>
+    <file>sn-eraser-symbolic.svg</file>
+    <file>sn-finger-symbolic.svg</file>
+    <file>sn-fountain-symbolic.svg</file>
+    <file>sn-highlighter-symbolic.svg</file>
+    <file>sn-lasso-symbolic.svg</file>
+    <file>sn-page-symbolic.svg</file>
+    <file>sn-pencil-symbolic.svg</file>
+    <file>sn-shape-symbolic.svg</file>
+    <file>sn-text-symbolic.svg</file>
+  </gresource>
+</gresources>

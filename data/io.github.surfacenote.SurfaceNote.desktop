@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=SurfaceNote
+Name[zh_CN]=SurfaceNote 手写笔记
+GenericName=Handwriting Notes
+GenericName[zh_CN]=手写笔记
+Comment=Low-latency pen notes with PDF annotation
+Comment[zh_CN]=低延迟触控笔手写笔记，支持压感、套索、自动形状与 PDF 批注
+Exec=surfacenote %F
+Icon=io.github.surfacenote.SurfaceNote
+Terminal=false
+Categories=Office;Graphics;GTK;
+MimeType=application/pdf;
+Keywords=note;notes;pen;stylus;handwriting;pdf;annotate;笔记;手写;批注;
+StartupNotify=true
+StartupWMClass=surfacenote
