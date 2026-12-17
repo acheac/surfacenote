@@ -6,7 +6,7 @@
 
 ## 一、安装（1 分钟）
 
-1. 在 Surface Go 上打开本仓库的 **Releases** 页面（https://github.com/acheac/surfacenote/releases），下载最新版本的 `surfacenote_1.0.1_amd64.deb`，默认会保存到「下载」文件夹。
+1. 在 Surface Go 上打开 **[最新版本下载页](https://github.com/acheac/surfacenote/releases/latest)**，点击下载 `surfacenote_1.0.1_amd64.deb`，默认会保存到「下载」文件夹。
 2. 在「下载」文件夹空白处右键 →「在终端中打开」，输入：
 
    ```bash
@@ -106,7 +106,7 @@ SurfaceNote 使用 Ubuntu 系统提供的标准触控笔输入。先确认系统
 sudo apt install libinput-tools && sudo libinput list-devices | grep -i -A3 -E "pen|stylus|tablet"
 ```
 
-如果看不到笔设备，说明是内核驱动的问题（与本应用无关），可安装社区维护的 Surface 专用内核 **linux-surface**（github.com/linux-surface/linux-surface）。
+如果看不到笔设备，说明是内核驱动的问题（与本应用无关），可安装社区维护的 Surface 专用内核 **[linux-surface](https://github.com/linux-surface/linux-surface)**。
 
 ---
 
