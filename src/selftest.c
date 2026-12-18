@@ -444,6 +444,60 @@ static int s_snap_zoom(void)
     return 0;
 }
 
+static void spin_ms(int ms)
+{
+    gint64 end = g_get_monotonic_time() + ms * 1000;
+    while (g_get_monotonic_time() < end) { g_main_context_iteration(NULL, FALSE); g_usleep(2000); }
+}
+
+static int s_prediction(void)
+{
+    SnCanvas *cv = CV();
+    gboolean prev = sn_settings()->prediction;
+    sn_settings()->prediction = TRUE;
+    double x, y, px, py, lx, ly;
+    /* steady straight stroke: the guess lies ahead, in the direction of travel, and stays short */
+    W(0, 100, 900, &x, &y);
+    sn_canvas_test_pen(cv, SN_IN_DOWN, x, y, 0.5, T, TOOL_PEN);
+    int ahead = 0, bad = 0;
+    double maxlen = 0;
+    for (int i = 1; i <= 30; i++) {
+        T += 6;
+        sn_canvas_test_pen(cv, SN_IN_MOVE, x + 5 * i, y, 0.5, T, TOOL_PEN);
+        if (sn_canvas_test_prediction(cv, &px, &py, &lx, &ly)) {
+            if (px > lx && fabs(py - ly) < 1) ahead++; else bad++;
+            maxlen = MAX(maxlen, hypot(px - lx, py - ly));
+        }
+    }
+    CHECK(ahead > 15 && bad == 0 && maxlen <= 24.5, "straight stroke: prediction ahead of the pen (%d ok, %d wrong, max %.1f px)",
+          ahead, bad, maxlen);
+    /* pen pauses: the guess disappears within a few frames */
+    spin_ms(80);
+    CHECK(!sn_canvas_test_prediction(cv, &px, &py, &lx, &ly), "prediction disappears when the pen pauses");
+    sn_canvas_test_pen(cv, SN_IN_UP, x + 150, y, 0.5, T, TOOL_PEN);
+    /* fast zig-zag: never a guess pointing away from where the pen is heading */
+    W(0, 100, 1000, &x, &y);
+    sn_canvas_test_pen(cv, SN_IN_DOWN, x, y, 0.5, T, TOOL_PEN);
+    double cx = x, dir = 1, ox = x;
+    bad = 0;
+    int shown = 0;
+    for (int i = 1; i <= 60; i++) {
+        T += 5;
+        if (i % 8 == 0) dir = -dir;
+        ox = cx;
+        cx += dir * 9;
+        sn_canvas_test_pen(cv, SN_IN_MOVE, cx, y + i * 0.5, 0.5, T, TOOL_PEN);
+        if (sn_canvas_test_prediction(cv, &px, &py, &lx, &ly)) {
+            shown++;
+            if ((px - lx) * (cx - ox) < 0) bad++;
+        }
+    }
+    sn_canvas_test_pen(cv, SN_IN_UP, cx, y, 0.5, T, TOOL_PEN);
+    CHECK(bad == 0, "zig-zag: no prediction pointing the wrong way (%d shown, %d wrong)", shown, bad);
+    sn_settings()->prediction = prev;
+    return 0;
+}
+
 static int s_touch(void)
 {
     SnCanvas *cv = CV();
@@ -454,21 +508,54 @@ static int s_touch(void)
     sn_canvas_test_touch(cv, SN_IN_UP, 0, 300, 200, T);
     CHECK(sn_canvas_get_scroll_y(cv) > sy0 + 100, "one-finger drag scrolls (%.0f -> %.0f)", sy0, sn_canvas_get_scroll_y(cv));
     CHECK(n_items(0) + n_items(1) > 0, "finger did not draw with pen-only mode");
-    /* palm rejection: a finger is ignored while the pen hovers, but a "pen near" flag whose
-     * proximity-out never arrived must not block fingers for good */
+    /* palm handling */
     double sy1 = sn_canvas_get_scroll_y(cv);
+    /* (1) while the pen hovers, a small touch movement (a resting palm) does not move the page */
     sn_canvas_test_pen_seen(cv, TRUE, 0.1);
     sn_canvas_test_touch_raw(cv, SN_IN_DOWN, 4, 300, 200, T);
-    for (int i = 1; i <= 10; i++) { T += 10; sn_canvas_test_touch_raw(cv, SN_IN_MOVE, 4, 300, 200 + 15 * i, T); }
-    sn_canvas_test_touch_raw(cv, SN_IN_UP, 4, 300, 350, T);
-    CHECK(fabs(sn_canvas_get_scroll_y(cv) - sy1) < 1, "palm is ignored while the pen hovers");
-    sn_canvas_test_pen_seen(cv, TRUE, 3.0);
+    for (int i = 1; i <= 5; i++) { T += 10; sn_canvas_test_touch_raw(cv, SN_IN_MOVE, 4, 300 + 3 * i, 200 + 5 * i, T); }
+    CHECK(fabs(sn_canvas_get_scroll_y(cv) - sy1) < 0.5, "a palm resting near the hovering pen does not move the page");
+    /* (2) ... and if it does slide and then the pen lands, the page goes back */
+    for (int i = 1; i <= 10; i++) { T += 10; sn_canvas_test_touch_raw(cv, SN_IN_MOVE, 4, 315, 225 + 15 * i, T); }
+    double sy_palm = sn_canvas_get_scroll_y(cv);
+    double px, py;
+    W(0, 300, 300, &px, &py);
+    T += 10;
+    sn_canvas_test_pen(cv, SN_IN_DOWN, px, py, 0.5, T, TOOL_PEN);
+    double sy_after = sn_canvas_get_scroll_y(cv);
+    sn_canvas_test_pen(cv, SN_IN_UP, px, py, 0.5, T, TOOL_PEN);
+    sn_canvas_test_touch_raw(cv, SN_IN_UP, 4, 315, 375, T);
+    CHECK(sy_palm < sy1 - 50 && fabs(sy_after - sy1) < 0.5,
+          "the pen landing undoes the palm's scroll (%.0f -> %.0f -> %.0f)", sy1, sy_palm, sy_after);
+    /* (3) a deliberate swipe with the pen hovering nearby still scrolls */
+    sn_canvas_test_pen_seen(cv, TRUE, 0.1);
     sn_canvas_test_touch_raw(cv, SN_IN_DOWN, 5, 300, 200, T);
-    for (int i = 1; i <= 10; i++) { T += 10; sn_canvas_test_touch_raw(cv, SN_IN_MOVE, 5, 300, 200 + 15 * i, T); }
+    for (int i = 1; i <= 12; i++) { T += 10; sn_canvas_test_touch_raw(cv, SN_IN_MOVE, 5, 300, 200 + 15 * i, T); }
     T += 200;
-    sn_canvas_test_touch_raw(cv, SN_IN_UP, 5, 300, 350, T);
-    CHECK(sn_canvas_get_scroll_y(cv) < sy1 - 50, "finger scrolls again when the pen's proximity-out was lost (%.0f -> %.0f)",
+    sn_canvas_test_touch_raw(cv, SN_IN_UP, 5, 300, 380, T);
+    CHECK(sn_canvas_get_scroll_y(cv) < sy1 - 50, "a deliberate swipe scrolls even with the pen hovering (%.0f -> %.0f)",
           sy1, sn_canvas_get_scroll_y(cv));
+    /* (4) a stale "pen near" state (proximity-out never arrived) never blocks fingers */
+    double sy2 = sn_canvas_get_scroll_y(cv);
+    sn_canvas_test_pen_seen(cv, TRUE, 3.0);
+    sn_canvas_test_touch_raw(cv, SN_IN_DOWN, 6, 300, 400, T);
+    for (int i = 1; i <= 10; i++) { T += 10; sn_canvas_test_touch_raw(cv, SN_IN_MOVE, 6, 300, 400 - 15 * i, T); }
+    T += 200;
+    sn_canvas_test_touch_raw(cv, SN_IN_UP, 6, 300, 250, T);
+    CHECK(sn_canvas_get_scroll_y(cv) > sy2 + 50, "finger scrolls when the pen's proximity-out was lost (%.0f -> %.0f)",
+          sy2, sn_canvas_get_scroll_y(cv));
+    /* (5) after writing a stroke and lifting the pen, a finger scrolls */
+    W(0, 150, 500, &px, &py);
+    sn_canvas_test_pen(cv, SN_IN_DOWN, px, py, 0.5, T, TOOL_PEN);
+    for (int i = 1; i <= 10; i++) { T += 8; sn_canvas_test_pen(cv, SN_IN_MOVE, px + 8 * i, py, 0.5, T, TOOL_PEN); }
+    sn_canvas_test_pen(cv, SN_IN_UP, px + 80, py, 0.5, T, TOOL_PEN);
+    sn_canvas_test_pen_seen(cv, FALSE, 0.5);
+    double sy3 = sn_canvas_get_scroll_y(cv);
+    sn_canvas_test_touch_raw(cv, SN_IN_DOWN, 7, 300, 200, T);
+    for (int i = 1; i <= 10; i++) { T += 10; sn_canvas_test_touch_raw(cv, SN_IN_MOVE, 7, 300, 200 + 15 * i, T); }
+    T += 200;
+    sn_canvas_test_touch_raw(cv, SN_IN_UP, 7, 300, 350, T);
+    CHECK(sn_canvas_get_scroll_y(cv) < sy3 - 50, "finger scrolls after writing (%.0f -> %.0f)", sy3, sn_canvas_get_scroll_y(cv));
     sn_canvas_test_pen_seen(cv, FALSE, 10.0);
     double z0 = sn_canvas_get_zoom_rel(cv);
     sn_canvas_test_touch(cv, SN_IN_DOWN, 1, 300, 300, T);
@@ -754,7 +841,7 @@ typedef int (*StepFn)(void);
 static StepFn steps[] = {
     s_wait_map, s_new_note, s_pens, s_snap_pens, s_shapes, s_show_shapes, s_snap_shapes, s_eraser, s_snap_eraser,
     s_lasso, s_show_lasso, s_snap_lasso, s_lasso_ops, s_text, s_text2, s_show_text, s_snap_text, s_image, s_snap_image, s_pages, s_snap_pages, s_dots, s_snap_dots,
-    s_zoom, s_snap_zoom, s_touch, s_undo_all, s_snap_after_redo, s_snap_after_redo2,
+    s_zoom, s_snap_zoom, s_prediction, s_touch, s_undo_all, s_snap_after_redo, s_snap_after_redo2,
     s_bench1, s_bench3, s_bench_done, s_save_reload, s_export, s_close, s_library, s_import, s_annotate,
     s_show_pdf, s_snap_pdf, s_library2, s_snap_lib2, s_reopen, s_reopen_snap,
 };

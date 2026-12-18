@@ -16,7 +16,7 @@ struct _SnEditor {
     GtkWidget *page, *tview, *header, *title, *canvas, *toast;
     GtkWidget *tool_btn[TOOL_N], *pen_img;
     GtkWidget *pop[TOOL_N];
-    GtkWidget *pen_type_btn[PEN_N], *pen_size, *pen_pressure, *pen_preview, *floatbar;
+    GtkWidget *pen_name, *pen_size, *pen_pressure, *pen_preview, *floatbar, *pen_strip, *text_strip;
     GtkCssProvider *pen_css;
     guint32 pen_css_color;
     GtkWidget *recent_btn[6], *recent_sw[6];
@@ -102,40 +102,156 @@ static void title_editing(GObject *o, GParamSpec *ps, SnEditor *ed)
 }
 
 /* ------------------------------------------------------- pen preview */
-static void preview_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer d)
+/* a sample stroke with the current pen, size, colour and pressure curve inside the box (x0,y0,w,h) */
+static void draw_sample(cairo_t *cr, double x0, double y0, double w, double h, double scale, double maxw)
 {
-    (void)a; (void)d;
     SnSettings *s = sn_settings();
     PenType pen = s->pen;
     double base = sn_pen_base_width(pen, s->pens[pen].size);
-    double scale = 1.6;
-    int n = 90;
+    int n = 70;
     Item *it = item_new(ITEM_STROKE);
     it->pts = g_new(SPoint, n);
     it->npts = n;
     double prev = 0;
     for (int i = 0; i < n; i++) {
         double t = (double)i / (n - 1);
-        double x = 16 + t * (w - 32), y = h / 2.0 + sin(t * 2 * M_PI * 1.3) * h * 0.22;
+        double x = x0 + t * w, y = y0 + h / 2.0 + sin(t * 2 * M_PI * 1.1) * h * 0.30;
         double p = 0.25 + 0.75 * sin(t * M_PI);
-        double ang = atan2(cos(t * 2 * M_PI * 1.3), 1);
+        double ang = atan2(cos(t * 2 * M_PI * 1.1), 1);
         double wd;
         if (pen == PEN_CALLI) {
             double f = pow(p, 0.65);
             wd = 2.0 * base * (0.15 + 0.85 * fabs(sin(ang - M_PI / 4))) * (1.0 - 0.3 * s->pressure + 0.6 * s->pressure * f);
         } else wd = base * sn_pen_pressure_factor(pen, p, s->pressure);
-        wd *= scale;
+        wd = MIN(wd * scale, maxw);
         if (i && pen == PEN_CALLI) wd = prev * 0.5 + wd * 0.5;
         prev = wd;
         it->pts[i] = (SPoint){ (float)x, (float)y, (float)wd };
     }
     guint32 c = s->pens[pen].color;
-    double alpha = sn_pen_opacity(pen);
-    it->color = (c & 0xFFFFFFu) | ((guint32)lround(alpha * 255) << 24);
-    cairo_set_source_rgb(cr, 1, 1, 1);
-    cairo_paint(cr);
+    it->color = (c & 0xFFFFFFu) | ((guint32)lround(sn_pen_opacity(pen) * 255) << 24);
     sn_render_item(cr, it, 1.0, NULL);
     item_unref(it);
+}
+
+/* --------------------------------------------------- pen rack (Samsung-Notes-style pen picker) */
+#define RACK_H 124.0
+#define RACK_TIP 40.0      /* height of the tip part of a pen */
+#define RACK_RAISE 16.0    /* the chosen pen stands taller */
+
+static void silver(cairo_t *cr, double cx, double hw)
+{
+    cairo_pattern_t *g = cairo_pattern_create_linear(cx - hw, 0, cx + hw, 0);
+    cairo_pattern_add_color_stop_rgb(g, 0.0, 0.56, 0.57, 0.60);
+    cairo_pattern_add_color_stop_rgb(g, 0.42, 0.95, 0.95, 0.96);
+    cairo_pattern_add_color_stop_rgb(g, 1.0, 0.50, 0.51, 0.54);
+    cairo_set_source(cr, g);
+    cairo_pattern_destroy(g);
+}
+
+static void dark_body(cairo_t *cr, double cx, double hw)
+{
+    cairo_pattern_t *g = cairo_pattern_create_linear(cx - hw, 0, cx + hw, 0);
+    cairo_pattern_add_color_stop_rgb(g, 0.0, 0.13, 0.13, 0.14);
+    cairo_pattern_add_color_stop_rgb(g, 0.40, 0.33, 0.33, 0.35);
+    cairo_pattern_add_color_stop_rgb(g, 1.0, 0.10, 0.10, 0.11);
+    cairo_set_source(cr, g);
+    cairo_pattern_destroy(g);
+}
+
+static void draw_rack_pen(cairo_t *cr, PenType p, double cx, double top, double bottom, guint32 ink)
+{
+    double hw = p == PEN_HIGHLIGHT ? 13 : 11, bt = top + RACK_TIP;
+    /* body */
+    cairo_rectangle(cr, cx - hw, bt, 2 * hw, bottom - bt);
+    dark_body(cr, cx, hw);
+    cairo_fill(cr);
+    double t = top;
+    switch (p) {
+    case PEN_BALL:
+        cairo_move_to(cr, cx - 10, bt); cairo_line_to(cr, cx - 3, t + 6); cairo_line_to(cr, cx + 3, t + 6); cairo_line_to(cr, cx + 10, bt);
+        cairo_close_path(cr); silver(cr, cx, 10); cairo_fill(cr);
+        cairo_rectangle(cr, cx - 10, bt - 4, 20, 4); cairo_set_source_rgb(cr, 0.70, 0.71, 0.74); cairo_fill(cr);
+        cairo_arc(cr, cx, t + 5, 2.3, 0, 2 * M_PI); cairo_set_source_rgb(cr, 0.2, 0.2, 0.22); cairo_fill(cr);
+        break;
+    case PEN_FOUNTAIN:
+        cairo_move_to(cr, cx - 10, bt);
+        cairo_curve_to(cr, cx - 10, t + 22, cx - 3, t + 8, cx, t);
+        cairo_curve_to(cr, cx + 3, t + 8, cx + 10, t + 22, cx + 10, bt);
+        cairo_close_path(cr); silver(cr, cx, 10); cairo_fill(cr);
+        cairo_move_to(cr, cx, t + 3); cairo_line_to(cr, cx, t + 24);
+        cairo_set_source_rgba(cr, 0.15, 0.15, 0.17, 0.9); cairo_set_line_width(cr, 1.1); cairo_stroke(cr);
+        cairo_arc(cr, cx, t + 25.5, 1.8, 0, 2 * M_PI); cairo_fill(cr);
+        cairo_rectangle(cr, cx - 11, bt - 3, 22, 3); cairo_set_source_rgb(cr, 0.78, 0.79, 0.82); cairo_fill(cr);
+        break;
+    case PEN_PENCIL:
+        cairo_move_to(cr, cx - 11, bt); cairo_line_to(cr, cx - 3.6, t + 13); cairo_line_to(cr, cx + 3.6, t + 13); cairo_line_to(cr, cx + 11, bt);
+        cairo_close_path(cr); cairo_set_source_rgb(cr, 0.96, 0.84, 0.66); cairo_fill(cr);
+        cairo_move_to(cr, cx - 3.6, t + 13); cairo_line_to(cr, cx, t + 1); cairo_line_to(cr, cx + 3.6, t + 13);
+        cairo_close_path(cr); cairo_set_source_rgb(cr, 0.22, 0.22, 0.24); cairo_fill(cr);
+        break;
+    case PEN_BRUSH:
+        cairo_rectangle(cr, cx - 9, bt - 7, 18, 7); silver(cr, cx, 9); cairo_fill(cr);
+        cairo_move_to(cr, cx - 8, bt - 7);
+        cairo_curve_to(cr, cx - 9, t + 16, cx - 2, t + 6, cx + 1, t);
+        cairo_curve_to(cr, cx + 4, t + 10, cx + 9, t + 18, cx + 8, bt - 7);
+        cairo_close_path(cr); cairo_set_source_rgb(cr, 0.12, 0.12, 0.13); cairo_fill(cr);
+        break;
+    case PEN_CALLI:
+        cairo_move_to(cr, cx - 10, bt); cairo_line_to(cr, cx - 7, t + 9); cairo_line_to(cr, cx + 7, t + 1); cairo_line_to(cr, cx + 10, bt);
+        cairo_close_path(cr); silver(cr, cx, 10); cairo_fill(cr);
+        cairo_move_to(cr, cx, t + 6); cairo_line_to(cr, cx, t + 26);
+        cairo_set_source_rgba(cr, 0.15, 0.15, 0.17, 0.9); cairo_set_line_width(cr, 1.1); cairo_stroke(cr);
+        break;
+    case PEN_HIGHLIGHT:
+    default:
+        cairo_rectangle(cr, cx - 12, bt - 10, 24, 10); cairo_set_source_rgb(cr, 0.80, 0.81, 0.84); cairo_fill(cr);
+        cairo_move_to(cr, cx - 8, bt - 10); cairo_line_to(cr, cx - 8, t + 14); cairo_line_to(cr, cx + 8, t + 5); cairo_line_to(cr, cx + 8, bt - 10);
+        cairo_close_path(cr);
+        cairo_set_source_rgb(cr, ((ink >> 16) & 255) / 255.0, ((ink >> 8) & 255) / 255.0, (ink & 255) / 255.0);
+        cairo_fill(cr);
+        break;
+    }
+}
+
+static void rack_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer d)
+{
+    (void)a; (void)d;
+    SnSettings *s = sn_settings();
+    double cw = (double)w / PEN_N;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < PEN_N; i++) {
+            gboolean sel = (int)s->pen == i;
+            if (sel != (pass == 1)) continue;
+            double cx = (i + 0.5) * cw, top = h - RACK_TIP - 40 - (sel ? RACK_RAISE : 0);
+            draw_rack_pen(cr, (PenType)i, cx, top, h, s->pens[i].color);
+        }
+    /* the chosen pen writes a little squiggle above its tip, in its colour */
+    double cx = ((int)s->pen + 0.5) * cw, top = h - RACK_TIP - 40 - RACK_RAISE;
+    double sw = MIN(76, w - cx - 4);
+    draw_sample(cr, cx - 2, 4, MAX(sw, 30), top - 8, 1.0, 9);
+}
+
+static void rack_released(GtkGestureClick *g, int n, double x, double y, SnEditor *ed)
+{
+    (void)n; (void)y;
+    int w = gtk_widget_get_width(ed->pen_preview);
+    if (w <= 0) return;
+    int i = (int)(x / ((double)w / PEN_N));
+    if (i < 0 || i >= PEN_N) return;
+    gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+    sn_settings()->pen = (PenType)i;
+    sync_tools(ed);
+}
+
+static gboolean rack_tooltip(GtkWidget *wdg, int x, int y, gboolean kb, GtkTooltip *tip, gpointer d)
+{
+    (void)y; (void)kb; (void)d;
+    int w = gtk_widget_get_width(wdg);
+    int i = w > 0 ? (int)(x / ((double)w / PEN_N)) : -1;
+    if (i < 0 || i >= PEN_N) return FALSE;
+    gtk_tooltip_set_text(tip, sn_pen_name((PenType)i));
+    return TRUE;
 }
 
 /* ---------------------------------------------------------- tools */
@@ -192,11 +308,12 @@ static void recent_clicked(GtkButton *b, SnEditor *ed)
     sync_tools(ed);
 }
 
-static void pen_type_clicked(GtkButton *b, SnEditor *ed)
+static guint32 strip_current(gpointer d) { (void)d; return current_color(); }
+
+static void pen_size_step(GtkButton *b, SnEditor *ed)
 {
-    if (ed->syncing) return;
-    sn_settings()->pen = (PenType)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "sn-pen"));
-    sync_tools(ed);
+    double step = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "sn-step")) * 0.5;
+    gtk_range_set_value(GTK_RANGE(ed->pen_size), gtk_range_get_value(GTK_RANGE(ed->pen_size)) + step);
 }
 
 static void pen_size_changed(GtkRange *r, SnEditor *ed)
@@ -336,8 +453,9 @@ static void sync_tools(SnEditor *ed)
         sn_css_load(ed->pen_css, css);
         ed->pen_css_color = pc;
     }
-    for (int i = 0; i < PEN_N; i++)
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ed->pen_type_btn[i]), (int)s->pen == i);
+    gtk_label_set_text(GTK_LABEL(ed->pen_name), sn_pen_name(s->pen));
+    gtk_widget_queue_draw(ed->pen_strip);
+    gtk_widget_queue_draw(ed->text_strip);
     gtk_range_set_value(GTK_RANGE(ed->pen_size), s->pens[s->pen].size);
     gtk_range_set_value(GTK_RANGE(ed->pen_pressure), s->pressure * 100);
     gtk_widget_set_sensitive(ed->pen_pressure, s->pen != PEN_HIGHLIGHT);
@@ -601,42 +719,58 @@ static GtkWidget *slider_row(const char *label, GtkWidget *scale)
     return row;
 }
 
+static GtkWidget *round_icon_button(const char *icon, const char *tip)
+{
+    GtkWidget *b = gtk_button_new_from_icon_name(icon);
+    gtk_widget_add_css_class(b, "flat");
+    gtk_widget_add_css_class(b, "circular");
+    gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(b, tip);
+    return b;
+}
+
+/* laid out after Samsung Notes' pen picker: a rack of pens (the chosen one raised, writing a sample
+ * squiggle), a size slider between - and +, then continuous colour bars. Fits a 900x600 screen. */
 static GtkWidget *build_pen_popover(SnEditor *ed)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_widget_set_margin_start(box, 8); gtk_widget_set_margin_end(box, 8);
-    gtk_widget_set_margin_top(box, 8); gtk_widget_set_margin_bottom(box, 8);
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-    for (int i = 0; i < PEN_N; i++) {
-        GtkWidget *b = gtk_toggle_button_new();
-        GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-        GtkWidget *img = gtk_image_new_from_icon_name(sn_pen_icon((PenType)i));
-        gtk_image_set_pixel_size(GTK_IMAGE(img), 24);
-        gtk_box_append(GTK_BOX(v), img);
-        GtkWidget *l = gtk_label_new(sn_pen_name((PenType)i));
-        gtk_widget_add_css_class(l, "caption");
-        gtk_box_append(GTK_BOX(v), l);
-        gtk_button_set_child(GTK_BUTTON(b), v);
-        gtk_widget_add_css_class(b, "flat");
-        if (i) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(b), GTK_TOGGLE_BUTTON(ed->pen_type_btn[0]));
-        g_object_set_data(G_OBJECT(b), "sn-pen", GINT_TO_POINTER(i));
-        g_signal_connect(b, "clicked", G_CALLBACK(pen_type_clicked), ed);
-        ed->pen_type_btn[i] = b;
-        gtk_box_append(GTK_BOX(row), b);
-    }
-    gtk_box_append(GTK_BOX(box), row);
+    gtk_widget_set_margin_start(box, 6); gtk_widget_set_margin_end(box, 6);
+    gtk_widget_set_margin_top(box, 4); gtk_widget_set_margin_bottom(box, 6);
     ed->pen_preview = gtk_drawing_area_new();
-    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(ed->pen_preview), 44);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(ed->pen_preview), preview_draw, ed, NULL);
-    gtk_widget_add_css_class(ed->pen_preview, "sn-preview");
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(ed->pen_preview), PEN_N * 60);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(ed->pen_preview), (int)RACK_H);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(ed->pen_preview), rack_draw, ed, NULL);
+    gtk_widget_set_has_tooltip(ed->pen_preview, TRUE);
+    g_signal_connect(ed->pen_preview, "query-tooltip", G_CALLBACK(rack_tooltip), ed);
+    GtkGesture *g = gtk_gesture_click_new();
+    g_signal_connect(g, "released", G_CALLBACK(rack_released), ed);
+    gtk_widget_add_controller(ed->pen_preview, GTK_EVENT_CONTROLLER(g));
+    gtk_widget_add_css_class(ed->pen_preview, "sn-rack");
     gtk_box_append(GTK_BOX(box), ed->pen_preview);
-    /* label and slider share a row so the whole popover fits a 2x-scaled Surface Go screen (~600 px high) */
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    ed->pen_name = gtk_label_new("");
+    gtk_widget_add_css_class(ed->pen_name, "sn-penname");
+    gtk_box_append(GTK_BOX(box), ed->pen_name);
+
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *minus = round_icon_button("list-remove-symbolic", "细一点");
+    g_object_set_data(G_OBJECT(minus), "sn-step", GINT_TO_POINTER(-1));
+    g_signal_connect(minus, "clicked", G_CALLBACK(pen_size_step), ed);
     ed->pen_size = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 1, 30, 0.5);
     gtk_scale_set_draw_value(GTK_SCALE(ed->pen_size), TRUE);
-    gtk_scale_set_value_pos(GTK_SCALE(ed->pen_size), GTK_POS_RIGHT);
+    gtk_scale_set_value_pos(GTK_SCALE(ed->pen_size), GTK_POS_TOP);
     gtk_scale_set_digits(GTK_SCALE(ed->pen_size), 1);
+    gtk_widget_set_hexpand(ed->pen_size, TRUE);
+    gtk_widget_set_tooltip_text(ed->pen_size, "粗细");
     g_signal_connect(ed->pen_size, "value-changed", G_CALLBACK(pen_size_changed), ed);
-    gtk_box_append(GTK_BOX(box), slider_row("粗细", ed->pen_size));
+    GtkWidget *plus = round_icon_button("list-add-symbolic", "粗一点");
+    g_object_set_data(G_OBJECT(plus), "sn-step", GINT_TO_POINTER(1));
+    g_signal_connect(plus, "clicked", G_CALLBACK(pen_size_step), ed);
+    gtk_box_append(GTK_BOX(row), minus);
+    gtk_box_append(GTK_BOX(row), ed->pen_size);
+    gtk_box_append(GTK_BOX(row), plus);
+    gtk_box_append(GTK_BOX(box), row);
+
     ed->pen_pressure = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 5);
     gtk_scale_set_draw_value(GTK_SCALE(ed->pen_pressure), TRUE);
     gtk_scale_set_value_pos(GTK_SCALE(ed->pen_pressure), GTK_POS_RIGHT);
@@ -652,8 +786,10 @@ static GtkWidget *build_pen_popover(SnEditor *ed)
     gtk_widget_set_margin_start(hint, 52);
     gtk_box_append(GTK_BOX(pv), hint);
     gtk_box_append(GTK_BOX(box), pv);
-    gtk_box_append(GTK_BOX(box), section_label("颜色"));
-    gtk_box_append(GTK_BOX(box), sn_palette_new_cols(palette_chosen, ed, 12));
+
+    ed->pen_strip = sn_color_strip_new(palette_chosen, strip_current, ed);
+    gtk_widget_set_margin_top(ed->pen_strip, 4);
+    gtk_box_append(GTK_BOX(box), ed->pen_strip);
     return box;
 }
 
@@ -711,13 +847,14 @@ static GtkWidget *build_text_popover(SnEditor *ed)
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_widget_set_margin_start(box, 8); gtk_widget_set_margin_end(box, 8);
     gtk_widget_set_margin_top(box, 8); gtk_widget_set_margin_bottom(box, 8);
-    gtk_box_append(GTK_BOX(box), section_label("字号"));
     ed->tx_size = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 8, 72, 1);
     gtk_scale_set_draw_value(GTK_SCALE(ed->tx_size), TRUE);
+    gtk_scale_set_value_pos(GTK_SCALE(ed->tx_size), GTK_POS_RIGHT);
     g_signal_connect(ed->tx_size, "value-changed", G_CALLBACK(tx_size_changed), ed);
-    gtk_box_append(GTK_BOX(box), ed->tx_size);
+    gtk_box_append(GTK_BOX(box), slider_row("字号", ed->tx_size));
     gtk_box_append(GTK_BOX(box), section_label("文字颜色"));
-    gtk_box_append(GTK_BOX(box), sn_palette_new(palette_chosen, ed));
+    ed->text_strip = sn_color_strip_new(palette_chosen, strip_current, ed);
+    gtk_box_append(GTK_BOX(box), ed->text_strip);
     GtkWidget *hint = gtk_label_new("在页面上点击即可输入文字；点击已有文字可再次编辑");
     gtk_widget_add_css_class(hint, "dim-label");
     gtk_widget_add_css_class(hint, "caption");
@@ -822,12 +959,17 @@ SnEditor *sn_editor_new(GtkWindow *win)
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     ed->title = gtk_editable_label_new("");
     gtk_widget_set_tooltip_text(ed->title, "点击修改标题");
-    gtk_editable_set_alignment(GTK_EDITABLE(ed->title), 0.5);
+    /* as in Samsung Notes: the title sits left, right after the back arrow */
+    gtk_editable_set_alignment(GTK_EDITABLE(ed->title), 0.0);
+    gtk_editable_set_width_chars(GTK_EDITABLE(ed->title), 22);
+    gtk_editable_set_max_width_chars(GTK_EDITABLE(ed->title), 40);
+    gtk_widget_add_css_class(ed->title, "sn-edtitle");
     g_signal_connect(ed->title, "notify::editing", G_CALLBACK(title_editing), ed);
-    adw_header_bar_set_title_widget(ADW_HEADER_BAR(ed->header), ed->title);
+    adw_header_bar_set_title_widget(ADW_HEADER_BAR(ed->header), gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
     GtkWidget *back = sn_icon_button("go-previous-symbolic", "返回笔记列表");
     g_signal_connect(back, "clicked", G_CALLBACK(back_clicked), ed);
     adw_header_bar_pack_start(ADW_HEADER_BAR(ed->header), back);
+    adw_header_bar_pack_start(ADW_HEADER_BAR(ed->header), ed->title);
     GtkWidget *more = gtk_menu_button_new();
     gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(more), "open-menu-symbolic");
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(more), build_more_menu());

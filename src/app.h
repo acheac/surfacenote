@@ -4,7 +4,7 @@
 #include "library.h"
 #include "editor.h"
 
-#define SN_VERSION "1.0.3"
+#define SN_VERSION "1.0.4"
 
 typedef struct {
     AdwApplication *app;

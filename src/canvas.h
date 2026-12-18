@@ -44,6 +44,7 @@ typedef enum { SN_IN_DOWN, SN_IN_MOVE, SN_IN_UP } SnInPhase;
 void sn_canvas_test_pen(SnCanvas *cv, SnInPhase ph, double x, double y, double p, guint32 t, int tool);
 void sn_canvas_test_touch(SnCanvas *cv, SnInPhase ph, int id, double x, double y, guint32 t);
 void sn_canvas_test_pen_seen(SnCanvas *cv, gboolean prox, double ago);
+gboolean sn_canvas_test_prediction(SnCanvas *cv, double *px, double *py, double *lx, double *ly);
 void sn_canvas_test_touch_raw(SnCanvas *cv, SnInPhase ph, int id, double x, double y, guint32 t);
 void sn_canvas_test_set_text(SnCanvas *cv, const char *text);
 void sn_canvas_test_scroll(SnCanvas *cv, double dx, double dy, gboolean ctrl, double x, double y);

@@ -49,7 +49,16 @@ struct _SnCanvas {
     /* input state */
     int mode, mode_src;
     gboolean barrel, pen_prox;
-    gint64 last_pen_us;
+    gint64 last_pen_us, last_pen_up_us, last_nontouch_us;
+    /* palm handling: where the view was when the current touch began */
+    gint64 pan_start_us;
+    double pan_sx0, pan_sy0, pan_rel0;
+    gboolean pan_guard;            /* the touch began while the pen hovered: needs a deliberate swipe */
+    guint touch_events;
+    char touch_diag[96];
+    /* prediction expiry */
+    gint64 last_sample_us;
+    guint pred_id;
     double press_x, press_y;
     gboolean moved;
     /* current stroke */
@@ -481,63 +490,64 @@ static double pen_width(SnCanvas *cv, double p, double angle)
 
 /* Predict where the pen tip is now: least-squares fit x(t), y(t) = a + b t + c t^2 over the
  * last ~40 ms, extrapolated by `horizon`. Acceleration is damped so turns don't overshoot. */
+/* Where is the pen tip now? A deliberately cautious guess: a straight-line fit over the last ~30 ms,
+ * only while the pen moves steadily in one direction, never longer than the distance it really
+ * covered over the same time. Turning, slowing down, zig-zagging or pausing => no prediction. */
 static gboolean predict_tip(SnCanvas *cv, double horizon, double *px, double *py, double *mx, double *my)
 {
     int n = cv->nhist;
-    if (n < 3) return FALSE;
+    if (n < 4) return FALSE;
     double tn = cv->hist[n - 1].t;
     int i0 = n - 1;
-    while (i0 > 0 && tn - cv->hist[i0 - 1].t <= 0.040 && n - i0 < 8) i0--;
+    while (i0 > 0 && tn - cv->hist[i0 - 1].t <= 0.030) i0--;
     int m = n - i0;
-    if (m < 3) { i0 = MAX(0, n - 3); m = n - i0; }
-    double S[5] = { 0 }, X[3] = { 0 }, Y[3] = { 0 };
-    for (int i = i0; i < n; i++) {
-        double t = cv->hist[i].t - tn, tp = 1;
-        double dx = cv->hist[i].x - cv->hist[n - 1].x, dy = cv->hist[i].y - cv->hist[n - 1].y;
-        for (int k = 0; k < 5; k++) { S[k] += tp; if (k < 3) { X[k] += tp * dx; Y[k] += tp * dy; } tp *= t; }
-    }
     double span = tn - cv->hist[i0].t;
-    if (span < 0.004) return FALSE;
-    /* solve [S0 S1 S2; S1 S2 S3; S2 S3 S4] [a b c] = X (and Y); fall back to linear if singular */
-    double A[3][3] = { { S[0], S[1], S[2] }, { S[1], S[2], S[3] }, { S[2], S[3], S[4] } };
-    double det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
-                 A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
-    double vx, vy, ax = 0, ay = 0;
-    if (m >= 4 && fabs(det) > 1e-18) {
-        double co[3][2];
-        for (int c = 0; c < 2; c++) {
-            const double *R = c ? Y : X;
-            double d1 = R[0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (R[1] * A[2][2] - A[1][2] * R[2]) +
-                        A[0][2] * (R[1] * A[2][1] - A[1][1] * R[2]);
-            double d2 = A[0][0] * (R[1] * A[2][2] - A[1][2] * R[2]) - R[0] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
-                        A[0][2] * (A[1][0] * R[2] - R[1] * A[2][0]);
-            double d3 = A[0][0] * (A[1][1] * R[2] - R[1] * A[2][1]) - A[0][1] * (A[1][0] * R[2] - R[1] * A[2][0]) +
-                        R[0] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
-            co[0][c] = d1 / det; co[1][c] = d2 / det; co[2][c] = d3 / det;
-        }
-        vx = co[1][0]; vy = co[1][1]; ax = 2 * co[2][0]; ay = 2 * co[2][1];
-    } else {
-        double dl = S[0] * S[2] - S[1] * S[1];
-        if (fabs(dl) < 1e-18) return FALSE;
-        vx = (S[0] * X[1] - S[1] * X[0]) / dl;
-        vy = (S[0] * Y[1] - S[1] * Y[0]) / dl;
+    if (m < 3 || span < 0.008) return FALSE;
+    double S0 = 0, S1 = 0, S2 = 0, X0 = 0, X1 = 0, Y0 = 0, Y1 = 0;
+    for (int i = i0; i < n; i++) {
+        double t = cv->hist[i].t - tn, x = cv->hist[i].x, y = cv->hist[i].y;
+        S0 += 1; S1 += t; S2 += t * t; X0 += x; X1 += t * x; Y0 += y; Y1 += t * y;
     }
+    double dl = S0 * S2 - S1 * S1;
+    if (fabs(dl) < 1e-12) return FALSE;
+    double vx = (S0 * X1 - S1 * X0) / dl, vy = (S0 * Y1 - S1 * Y0) / dl;
     double v = hypot(vx, vy);
-    if (v * cv->zoom < 40) return FALSE;              /* nearly still: never extrapolate */
-    double h = horizon;
-    if (vx * ax + vy * ay < 0) h *= 0.6;              /* decelerating: about to stop or turn */
-    /* keep the acceleration term below half the velocity term */
-    double acc = hypot(ax, ay) * h * 0.5, vel = v;
-    if (acc > 0.5 * vel) { ax *= 0.5 * vel / acc; ay *= 0.5 * vel / acc; }
-    double ex = vx * h + 0.5 * ax * h * h, ey = vy * h + 0.5 * ay * h * h;
-    double len = hypot(ex, ey), maxlen = 46.0 / cv->zoom;
-    if (len > maxlen) { ex *= maxlen / len; ey *= maxlen / len; }
-    double hh = h * 0.5;
-    double qx = vx * hh + 0.5 * ax * hh * hh, qy = vy * hh + 0.5 * ay * hh * hh;
-    if (len > maxlen) { qx *= maxlen / len; qy *= maxlen / len; }
-    *px = cv->hist[n - 1].x + ex; *py = cv->hist[n - 1].y + ey;
-    *mx = cv->hist[n - 1].x + qx; *my = cv->hist[n - 1].y + qy;
+    if (v * cv->zoom < 80) return FALSE;                       /* slow or still */
+    /* the newest segment must point the same way as the fit (no turn in progress) */
+    double sx = cv->hist[n - 1].x - cv->hist[n - 2].x, sy = cv->hist[n - 1].y - cv->hist[n - 2].y;
+    double sl = hypot(sx, sy);
+    if (sl <= 0 || (sx * vx + sy * vy) / (sl * v) < 0.87) return FALSE;   /* > ~30 degrees */
+    /* the older half and the newer half of the window must agree too, and not be slowing down */
+    int mid = i0 + m / 2;
+    double ax = cv->hist[mid].x - cv->hist[i0].x, ay = cv->hist[mid].y - cv->hist[i0].y;
+    double bx = cv->hist[n - 1].x - cv->hist[mid].x, by = cv->hist[n - 1].y - cv->hist[mid].y;
+    double at = cv->hist[mid].t - cv->hist[i0].t, bt = cv->hist[n - 1].t - cv->hist[mid].t;
+    double la = hypot(ax, ay), lb = hypot(bx, by);
+    if (at <= 0 || bt <= 0 || la <= 0 || lb <= 0) return FALSE;
+    if ((ax * bx + ay * by) / (la * lb) < 0.87) return FALSE;
+    if (lb / bt < 0.75 * (la / at)) return FALSE;              /* decelerating: about to stop or turn */
+    /* never reach further than the pen actually travelled during the last `horizon` seconds */
+    double trav = 0;
+    for (int i = n - 1; i > 0 && tn - cv->hist[i - 1].t <= horizon + 1e-6; i--)
+        trav += hypot(cv->hist[i].x - cv->hist[i - 1].x, cv->hist[i].y - cv->hist[i - 1].y);
+    double len = MIN(v * horizon, 24.0 / cv->zoom);
+    if (trav > 0) len = MIN(len, trav);
+    double ux = vx / v, uy = vy / v;
+    *px = cv->hist[n - 1].x + ux * len; *py = cv->hist[n - 1].y + uy * len;
+    *mx = cv->hist[n - 1].x + ux * len * 0.5; *my = cv->hist[n - 1].y + uy * len * 0.5;
     return TRUE;
+}
+
+/* a prediction must not linger when the samples stop coming (pen paused or slowed down) */
+static gboolean pred_expire(gpointer data)
+{
+    SnCanvas *cv = data;
+    if (!cv->pred_ok) { cv->pred_id = 0; return G_SOURCE_REMOVE; }
+    if (g_get_monotonic_time() - cv->last_sample_us < 30000) return G_SOURCE_CONTINUE;
+    cv->pred_ok = FALSE;
+    cv->pred_id = 0;
+    gtk_widget_queue_draw(GTK_WIDGET(cv));
+    return G_SOURCE_REMOVE;
 }
 
 static void stroke_add(SnCanvas *cv, double wx, double wy, double p, guint32 t)
@@ -546,21 +556,30 @@ static void stroke_add(SnCanvas *cv, double wx, double wy, double p, guint32 t)
     double lx = w2dx(cv, wx) - pg->x, ly = w2dy(cv, wy) - pg->y;
     guint n = cv->cur->len;
     double angle = 0;
-    /* timestamps: GDK times are ms; samples sharing a ms are spread out evenly */
-    double ts = t / 1000.0;
-    if (cv->nhist && ts <= cv->hist[cv->nhist - 1].t) ts = cv->hist[cv->nhist - 1].t + 0.0005;
+    double ts = t / 1000.0;   /* GDK times are whole ms */
+    cv->last_sample_us = g_get_monotonic_time();
     if (n) {
         SPoint *last = &g_array_index(cv->cur, SPoint, n - 1);
         double dx = lx - last->x, dy = ly - last->y, dist = hypot(dx, dy);
-        if (dist * cv->dpu_r < 0.6) return;
+        if (dist * cv->dpu_r < 0.6) {
+            /* the pen is (almost) still: drop any prediction at once */
+            if (cv->pred_ok) { cv->pred_ok = FALSE; gtk_widget_queue_draw(GTK_WIDGET(cv)); }
+            return;
+        }
         angle = atan2(dy, dx);
     }
-    if (cv->nhist == G_N_ELEMENTS(cv->hist)) {
-        memmove(cv->hist, cv->hist + 1, sizeof(cv->hist[0]) * (G_N_ELEMENTS(cv->hist) - 1));
-        cv->nhist--;
+    if (cv->nhist && ts <= cv->hist[cv->nhist - 1].t) {
+        /* same millisecond as the previous sample: its true spacing is unknown, so keep only the newest
+         * position instead of inventing a tiny time step (that made huge, jumpy velocities) */
+        cv->hist[cv->nhist - 1].x = lx; cv->hist[cv->nhist - 1].y = ly;
+    } else {
+        if (cv->nhist == G_N_ELEMENTS(cv->hist)) {
+            memmove(cv->hist, cv->hist + 1, sizeof(cv->hist[0]) * (G_N_ELEMENTS(cv->hist) - 1));
+            cv->nhist--;
+        }
+        cv->hist[cv->nhist].x = lx; cv->hist[cv->nhist].y = ly; cv->hist[cv->nhist].t = ts;
+        cv->nhist++;
     }
-    cv->hist[cv->nhist].x = lx; cv->hist[cv->nhist].y = ly; cv->hist[cv->nhist].t = ts;
-    cv->nhist++;
     SPoint sp = { (float)lx, (float)ly, (float)pen_width(cv, p, angle) };
     g_array_append_val(cv->cur, sp);
     cv->last_t = t;
@@ -570,10 +589,11 @@ static void stroke_add(SnCanvas *cv, double wx, double wy, double p, guint32 t)
     /* prediction of where the pen tip is now (hides the compositor's frames of latency) */
     cv->pred_ok = FALSE;
     double px, py, mx, my;
-    if (sn_settings()->prediction && n >= 3 && predict_tip(cv, 0.026, &px, &py, &mx, &my)) {
+    if (sn_settings()->prediction && n >= 4 && predict_tip(cv, 0.018, &px, &py, &mx, &my)) {
         cv->pred_mid = (SPoint){ (float)mx, (float)my, sp.w };
         cv->pred = (SPoint){ (float)px, (float)py, sp.w };
         cv->pred_ok = TRUE;
+        if (!cv->pred_id) cv->pred_id = g_timeout_add(16, pred_expire, cv);
     }
 }
 
@@ -1235,6 +1255,28 @@ static void pointer_up(SnCanvas *cv)
     gtk_widget_queue_draw(GTK_WIDGET(cv));
 }
 
+/* The pen touched the screen. A touch that is still down and began while the pen hovered was a
+ * resting palm: end it and put the page back where it was. */
+static void pen_contact(SnCanvas *cv)
+{
+    if ((cv->mode == M_PINCH || cv->mode == M_PAN) && cv->mode_src == SRC_TOUCH) {
+        if (cv->pan_guard && g_get_monotonic_time() - cv->pan_start_us < 3000000) {
+            cv->zoom_rel = cv->pan_rel0;
+            cv->sx = cv->pan_sx0; cv->sy = cv->pan_sy0;
+            cv->zooming = FALSE;
+            g_snprintf(cv->touch_diag, sizeof cv->touch_diag, "笔落下，撤销了手掌造成的移动");
+            view_changed(cv);
+        }
+        g_hash_table_remove_all(cv->touches);
+        cv->draw_seq = NULL;
+        cv->mode = M_IDLE;
+    } else if (cv->mode == M_PAN || cv->mode == M_PINCH) {
+        g_hash_table_remove_all(cv->touches);
+        cv->mode = M_IDLE;
+    }
+    if (cv->kin_id) { gtk_widget_remove_tick_callback(GTK_WIDGET(cv), cv->kin_id); cv->kin_id = 0; }
+}
+
 /* ----------------------------------------------------------------- touch */
 static gboolean kin_tick(GtkWidget *w, GdkFrameClock *fc, gpointer d)
 {
@@ -1304,11 +1346,24 @@ static void touch_event(SnCanvas *cv, SnInPhase ph, gpointer seq, double x, doub
     gint64 now = g_get_monotonic_time();
     SnSettings *s = sn_settings();
     if (ph == SN_IN_DOWN) {
-        /* proximity-out is not always delivered to the canvas (X11 sends none; on Wayland it goes to
-         * whatever widget the pen was over), so a stale "pen near" flag must expire on its own */
-        gboolean pen_near = (cv->pen_prox && now - cv->last_pen_us < 2000000) || now - cv->last_pen_us < 500000 ||
-                            (cv->mode != M_IDLE && cv->mode_src != SRC_TOUCH);
-        if (pen_near) return; /* palm rejection */
+        cv->touch_events++;
+        /* Palm handling. Fingers are only refused while the pen (or mouse) is actually pressed, and
+         * briefly after the pen lifts. A pen that merely hovers does not block fingers (the proximity
+         * state is unreliable: X11 never reports it, Wayland may report it to another widget), but a
+         * touch that starts while it hovers must be a deliberate swipe, and is undone if the pen lands. */
+        if (cv->mode != M_IDLE && cv->mode_src != SRC_TOUCH) {
+            if (now - cv->last_nontouch_us > 1000000) {
+                pointer_up(cv);   /* the release never arrived: do not stay stuck */
+                g_snprintf(cv->touch_diag, sizeof cv->touch_diag, "复位了未结束的笔画");
+            } else {
+                g_snprintf(cv->touch_diag, sizeof cv->touch_diag, "忽略（笔正在书写）");
+                return;
+            }
+        }
+        if (cv->last_pen_up_us && now - cv->last_pen_up_us < 150000) {
+            g_snprintf(cv->touch_diag, sizeof cv->touch_diag, "忽略（刚抬笔，视为手掌）");
+            return;
+        }
         if (cv->kin_id) { gtk_widget_remove_tick_callback(GTK_WIDGET(cv), cv->kin_id); cv->kin_id = 0; }
         TouchPt *tp = g_new0(TouchPt, 1);
         tp->x = x; tp->y = y;
@@ -1326,7 +1381,11 @@ static void touch_event(SnCanvas *cv, SnInPhase ph, gpointer seq, double x, doub
                 cv->pan_t = t;
                 cv->moved = FALSE;
                 cv->kin_vx = cv->kin_vy = 0;
+                cv->pan_guard = cv->last_pen_us && now - cv->last_pen_us < 400000;
+                g_snprintf(cv->touch_diag, sizeof cv->touch_diag, cv->pan_guard ? "滑动（笔在附近，需明显滑动）" : "滑动");
             }
+            cv->pan_start_us = now;
+            cv->pan_sx0 = cv->sx; cv->pan_sy0 = cv->sy; cv->pan_rel0 = cv->zoom_rel;
         } else if (cnt == 2) {
             if (cv->mode_src == SRC_TOUCH) {
                 if (cv->mode == M_DRAW) stroke_cancel(cv);
@@ -1346,8 +1405,13 @@ static void touch_event(SnCanvas *cv, SnInPhase ph, gpointer seq, double x, doub
         if (cv->mode == M_PINCH) { pinch_update(cv); return; }
         if (seq != cv->draw_seq) return;
         if (cv->mode == M_PAN) {
-            if (!cv->moved && hypot(x - cv->press_x, y - cv->press_y) > 6) cv->moved = TRUE;
             double dx = x - ox, dy = y - oy;
+            if (!cv->moved) {
+                /* small jitters do not move the page; near a hovering pen it takes a real swipe */
+                if (hypot(x - cv->press_x, y - cv->press_y) <= (cv->pan_guard ? 40 : 6)) return;
+                cv->moved = TRUE;
+                dx = x - cv->press_x; dy = y - cv->press_y;
+            }
             guint32 dt = t > cv->pan_t ? t - cv->pan_t : 0;
             if (dt > 0) {
                 double ivx = dx * 1000.0 / dt, ivy = dy * 1000.0 / dt;
@@ -1484,6 +1548,7 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
         guint btn = gdk_button_event_get_button(ev);
         double x, y, p = 0.5;
         event_pos(cv, ev, &x, &y);
+        cv->last_nontouch_us = now;
         if (is_pen) {
             cv->pen_prox = TRUE;
             cv->last_pen_us = now;
@@ -1491,7 +1556,7 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
                 GdkModifierType st = gdk_event_get_modifier_state(ev);
                 if (st & (GDK_BUTTON2_MASK | GDK_BUTTON3_MASK)) cv->barrel = TRUE;
                 if (!gdk_event_get_axis(ev, GDK_AXIS_PRESSURE, &p)) p = 0.5;
-                if (cv->mode == M_PINCH || cv->mode == M_PAN) { g_hash_table_remove_all(cv->touches); cv->mode = M_IDLE; }
+                pen_contact(cv);
                 if (cv->mode == M_IDLE) pointer_down(cv, x, y, p, gdk_event_get_time(ev), effective_tool(cv, is_eraser), SRC_PEN);
             } else {
                 cv->barrel = TRUE;
@@ -1510,9 +1575,11 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
     case GDK_BUTTON_RELEASE: {
         if (src == GDK_SOURCE_TOUCHSCREEN) return TRUE;
         guint btn = gdk_button_event_get_button(ev);
+        cv->last_nontouch_us = now;
         if (is_pen) {
             cv->last_pen_us = now;
             if (btn == GDK_BUTTON_PRIMARY) {
+                cv->last_pen_up_us = now;
                 if (cv->mode != M_IDLE && cv->mode_src == SRC_PEN) {
                     pointer_up(cv);
                 }
@@ -1528,6 +1595,7 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
     }
     case GDK_MOTION_NOTIFY: {
         if (src == GDK_SOURCE_TOUCHSCREEN) return TRUE;
+        cv->last_nontouch_us = now;
         if (is_pen) {
             cv->last_pen_us = now;
             cv->pen_prox = TRUE;
@@ -1609,12 +1677,15 @@ static GdkCursor *make_ring_cursor(double radius, gboolean dot)
     cairo_t *cr = cairo_create(s);
     double c = sz / 2.0;
     if (dot) {
-        cairo_arc(cr, c, c, 2.5, 0, 2 * M_PI);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
-        cairo_fill_preserve(cr);
-        cairo_arc(cr, c, c, 1.5, 0, 2 * M_PI);
-        cairo_set_source_rgba(cr, 0, 0, 0, 0.9);
-        cairo_fill(cr);
+        /* pen hover: a small see-through ring (no solid dot hiding the spot where ink will land) */
+        double r = MIN(radius, c - 1.5);
+        cairo_arc(cr, c, c, r, 0, 2 * M_PI);
+        cairo_set_line_width(cr, 2.2);
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.55);
+        cairo_stroke_preserve(cr);
+        cairo_set_line_width(cr, 1.0);
+        cairo_set_source_rgba(cr, 0.1, 0.1, 0.12, 0.45);
+        cairo_stroke(cr);
     } else {
         double r = MIN(radius, c - 1.5);
         cairo_arc(cr, c, c, r, 0, 2 * M_PI);
@@ -1651,7 +1722,7 @@ static void update_cursor(SnCanvas *cv)
         }
         gtk_widget_set_cursor(GTK_WIDGET(cv), cv->cur_eraser_cursor);
     } else if (tool == TOOL_PEN) {
-        if (!cv->cur_pen_cursor) cv->cur_pen_cursor = make_ring_cursor(3, TRUE);
+        if (!cv->cur_pen_cursor) cv->cur_pen_cursor = make_ring_cursor(5, TRUE);
         gtk_widget_set_cursor(GTK_WIDGET(cv), cv->cur_pen_cursor);
     } else if (tool == TOOL_TEXT) gtk_widget_set_cursor_from_name(GTK_WIDGET(cv), "text");
     else gtk_widget_set_cursor_from_name(GTK_WIDGET(cv), "crosshair");
@@ -1890,6 +1961,12 @@ static void sn_canvas_snapshot(GtkWidget *w, GtkSnapshot *s)
                    st.fps, st.input_to_snap_ms_avg, st.snap_ms_avg, st.snap_ms_max, st.sample_us_avg,
                    cv->zoom_rel * 100, st.tiles);
         draw_overlay_text(cv, s, buf, W / 2.0, cv->top_inset + 10, TRUE);
+        gint64 now = g_get_monotonic_time();
+        const char *pen = cv->mode != M_IDLE && cv->mode_src == SRC_PEN ? "书写中"
+                          : cv->last_pen_us && now - cv->last_pen_us < 400000 ? "悬停" : "离开";
+        g_snprintf(buf, sizeof buf, "触摸事件 %u 次 · 最近一次：%s · 笔：%s", cv->touch_events,
+                   cv->touch_diag[0] ? cv->touch_diag : "无", pen);
+        draw_overlay_text(cv, s, buf, W / 2.0, cv->top_inset + 40, TRUE);
     }
 
     tiles_evict(cv);
@@ -2074,6 +2151,7 @@ static void sn_canvas_dispose(GObject *o)
     SnCanvas *cv = SN_CANVAS(o);
     if (cv->settle_id) { g_source_remove(cv->settle_id); cv->settle_id = 0; }
     if (cv->hide_id) { g_source_remove(cv->hide_id); cv->hide_id = 0; }
+    if (cv->pred_id) { g_source_remove(cv->pred_id); cv->pred_id = 0; }
     if (cv->sel) sel_drop(cv);
     if (cv->selbar) { gtk_widget_unparent(cv->selbar); cv->selbar = NULL; }
     if (cv->text_view) { gtk_widget_unparent(cv->text_view); cv->text_view = NULL; }
@@ -2295,8 +2373,9 @@ gboolean sn_canvas_text_editing(SnCanvas *cv) { return cv->text_view && gtk_widg
 void sn_canvas_test_pen(SnCanvas *cv, SnInPhase ph, double x, double y, double p, guint32 t, int tool)
 {
     if (ph == SN_IN_DOWN) {
-        cv->last_pen_us = g_get_monotonic_time();
-        pointer_down(cv, x, y, p, t, tool < 0 ? effective_tool(cv, FALSE) : tool, SRC_PEN);
+        cv->last_pen_us = cv->last_nontouch_us = g_get_monotonic_time();
+        pen_contact(cv);
+        if (cv->mode == M_IDLE) pointer_down(cv, x, y, p, t, tool < 0 ? effective_tool(cv, FALSE) : tool, SRC_PEN);
     } else if (ph == SN_IN_MOVE) {
         Sample s = { x, y, p, t };
         if (cv->mode != M_IDLE) pointer_move(cv, &s, 1);
@@ -2306,15 +2385,28 @@ void sn_canvas_test_pen(SnCanvas *cv, SnInPhase ph, double x, double y, double p
 void sn_canvas_test_touch(SnCanvas *cv, SnInPhase ph, int id, double x, double y, guint32 t)
 {
     cv->pen_prox = FALSE;
-    cv->last_pen_us = 0;
+    cv->last_pen_us = cv->last_pen_up_us = cv->last_nontouch_us = 0;
     touch_event(cv, ph, GINT_TO_POINTER(id + 1), x, y, t, FALSE);
+}
+
+/* the live prediction, in widget coordinates, with the newest real sample */
+gboolean sn_canvas_test_prediction(SnCanvas *cv, double *px, double *py, double *lx, double *ly)
+{
+    if (!cv->cur->len) return FALSE;
+    Page *pg = PG(cv, cv->cur_page);
+    SPoint *l = &g_array_index(cv->cur, SPoint, cv->cur->len - 1);
+    *lx = d2wx(cv, pg->x + l->x); *ly = d2wy(cv, pg->y + l->y);
+    if (!cv->pred_ok) return FALSE;
+    *px = d2wx(cv, pg->x + cv->pred.x); *py = d2wy(cv, pg->y + cv->pred.y);
+    return TRUE;
 }
 
 /* pretend the pen was last seen `ago` seconds ago, with the proximity flag left as given */
 void sn_canvas_test_pen_seen(SnCanvas *cv, gboolean prox, double ago)
 {
     cv->pen_prox = prox;
-    cv->last_pen_us = g_get_monotonic_time() - (gint64)(ago * 1e6);
+    cv->last_pen_us = cv->last_nontouch_us = g_get_monotonic_time() - (gint64)(ago * 1e6);
+    cv->last_pen_up_us = 0;
 }
 
 /* a touch event that keeps the pen state set by sn_canvas_test_pen_seen() */

@@ -1,0 +1,27 @@
+# SurfaceNote
+
+> SurfaceNote is a free, open-source handwriting note-taking app for Linux pen tablets. It is built for the Microsoft Surface Go running Ubuntu 22.04 LTS and also works on Ubuntu 24.04 and other GNOME desktops. It works like Samsung Notes and was made as a Samsung Notes / OneNote alternative for Linux. It is written in C with GTK 4, libadwaita, cairo and poppler, and its focus is low-latency stylus ink.
+
+Key facts:
+
+- Install: download the .deb from the latest GitHub release and run `sudo apt install ./surfacenote_<version>_amd64.deb` (x86_64).
+- Pens: pressure-sensitive ballpoint, fountain pen, pencil, brush, calligraphy pen and highlighter, with adjustable pressure sensitivity.
+- Editing tools: eraser (partial or whole stroke; works with the pen's eraser end and side button), lasso selection, auto shapes, text boxes and images.
+- Pages: paper templates, multiple pages, undo/redo, and PDF import and annotation; notes export to PDF or PNG.
+- Organising: folders, favourites, search and a recycle bin.
+- Touch: pinch zoom and finger scrolling with palm rejection.
+- Low latency: incremental tile rendering, use of every coalesced stylus sample, and conservative ink prediction. The cursor is hidden while writing.
+- Not included: handwriting recognition (OCR), voice notes, cloud sync.
+- Not affiliated with Samsung or Microsoft.
+
+## Docs
+
+- [README (English)](https://github.com/acheac/surfacenote/blob/main/README.en.md): install, features, usage, latency design, testing.
+- [README (中文)](https://github.com/acheac/surfacenote/blob/main/README.md): Chinese version.
+- [Releases](https://github.com/acheac/surfacenote/releases/latest): prebuilt .deb packages.
+
+## Source
+
+- [src/canvas.c](https://github.com/acheac/surfacenote/blob/main/src/canvas.c): ink canvas covering stylus/touch input, palm handling, prediction and tile rendering.
+- [src/editor.c](https://github.com/acheac/surfacenote/blob/main/src/editor.c): note editor UI with the floating toolbar and the Samsung-Notes-style pen picker.
+- [src/library.c](https://github.com/acheac/surfacenote/blob/main/src/library.c): note library with folders, search and the recycle bin.

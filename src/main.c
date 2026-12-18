@@ -13,6 +13,11 @@ static char *selftest_dir;
 SnApp *sn_app(void) { return &A; }
 
 static const char *app_css =
+    /* One UI system colours (developer.samsung.com/one-ui/color/system.html): primary #0381FE for
+     * floating action buttons and sliders, primary dark #0072DE */
+    "@define-color accent_bg_color #0381FE;\n"
+    "@define-color accent_color #0072DE;\n"
+    "@define-color accent_fg_color #ffffff;\n"
     /* ---------- editor: one calm surface, Samsung-Notes-like floating tool bar ---------- */
     ".sn-editor { background-color: #F1F2F4; }\n"
     "headerbar.sn-edhead { background-color: #F1F2F4; box-shadow: none; }\n"
@@ -22,18 +27,21 @@ static const char *app_css =
     ".sn-toolbar { padding: 0; }\n"
     ".sn-floatbar button.sn-tool { min-width: 40px; min-height: 40px; padding: 0; margin: 0 1px; border-radius: 20px; }\n"
     ".sn-floatbar button.sn-tool:hover { background-color: alpha(black, 0.05); }\n"
-    ".sn-floatbar button.sn-tool:checked { background-color: alpha(@accent_bg_color, 0.16); color: @accent_color; }\n"
+    /* chosen tool: a soft grey disc, as in Samsung Notes (the pen icon itself shows the ink colour) */
+    ".sn-floatbar button.sn-tool:checked { background-color: alpha(black, 0.08); }\n"
     ".sn-floatbar separator { min-width: 1px; margin: 9px 6px; background-color: alpha(black, 0.10); }\n"
-    "popover.sn-pop > contents { border-radius: 20px; padding: 10px 12px; }\n"
+    "popover.sn-pop > contents { border-radius: 26px; padding: 10px 12px; }\n"
+    ".sn-penname { font-size: 12px; font-weight: 600; color: alpha(currentColor, 0.6); }\n"
+    ".sn-edtitle { font-size: 17px; font-weight: 600; }\n"
     ".sn-selbar { background-color: alpha(#ffffff, 0.92); color: #202124; border-radius: 18px; padding: 4px 6px;"
     "  box-shadow: 0 4px 14px alpha(black, 0.14), 0 0 0 1px alpha(black, 0.06); }\n"
     ".sn-preview { border-radius: 12px; border: 1px solid alpha(currentColor, 0.12); }\n"
     "button.sn-swatch-btn { padding: 2px; min-width: 30px; min-height: 30px; border-radius: 18px; }\n"
     /* ---------- library ---------- */
-    ".sn-libcontent { background-color: #F7F7F9; }\n"
-    "headerbar.sn-libhead { background-color: #F7F7F9; box-shadow: none; }\n"
-    ".sn-bigtitle { font-size: 26px; font-weight: 800; }\n"
-    ".sn-bigsub { font-size: 13px; color: alpha(currentColor, 0.55); }\n"
+    ".sn-libcontent { background-color: #FAFAFB; }\n"
+    "headerbar.sn-libhead { background-color: #FAFAFB; box-shadow: none; }\n"
+    ".sn-bigtitle { font-size: 32px; font-weight: 500; }\n"
+    ".sn-bigsub { font-size: 14px; color: alpha(currentColor, 0.55); }\n"
     ".sn-sidebar { background-color: #EEEFF2; }\n"
     ".sn-sidebar headerbar { background-color: transparent; box-shadow: none; }\n"
     ".sn-sidebar list { background: none; }\n"
@@ -41,14 +49,20 @@ static const char *app_css =
     ".sn-sidebar row:selected { background-color: alpha(@accent_bg_color, 0.14); color: @accent_color; }\n"
     ".sn-card { padding: 2px; }\n"
     "flowboxchild { border-radius: 18px; padding: 8px; }\n"
-    "flowboxchild:hover { background-color: alpha(black, 0.04); }\n"
-    ".sn-thumb { background-color: white; border-radius: 14px;"
-    "  box-shadow: 0 1px 3px alpha(black, 0.10), 0 0 0 1px alpha(black, 0.06); }\n"
+    "flowboxchild:hover { background-color: transparent; }\n"
+    "flowboxchild:selected { background-color: alpha(@accent_bg_color, 0.10); }\n"
+    /* cards with depth and a faint coloured glow, as in recent Samsung Notes */
+    ".sn-thumb { background-color: white; border-radius: 16px;"
+    "  box-shadow: 0 6px 18px alpha(@accent_bg_color, 0.10), 0 2px 6px alpha(black, 0.07), 0 0 0 1px alpha(black, 0.04); }\n"
+    "flowboxchild:hover .sn-thumb { box-shadow: 0 10px 24px alpha(@accent_bg_color, 0.18), 0 3px 8px alpha(black, 0.09),"
+    "  0 0 0 1px alpha(@accent_bg_color, 0.25); }\n"
     ".sn-cardtitle { font-weight: 700; margin-top: 4px; }\n"
     ".sn-star { color: #f5b400; }\n"
     ".sn-tag { background-color: #e53935; color: white; font-size: 8pt; font-weight: bold; padding: 1px 6px; border-radius: 6px; }\n"
-    ".sn-fab { min-width: 64px; min-height: 64px; border-radius: 32px;"
-    "  box-shadow: 0 6px 16px alpha(@accent_bg_color, 0.35), 0 2px 4px alpha(black, 0.18); }\n"
+    /* Samsung Notes' new-note button: a white disc with a coral "compose" icon */
+    ".sn-fab { min-width: 64px; min-height: 64px; border-radius: 32px; background: white; color: #EE5D3A;"
+    "  box-shadow: 0 6px 18px alpha(black, 0.16), 0 1px 4px alpha(black, 0.10); }\n"
+    ".sn-fab:hover { background: #F7F7F7; }\n"
     ".sn-fab image { -gtk-icon-size: 24px; }\n";
 
 gboolean sn_app_editor_visible(void)

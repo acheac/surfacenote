@@ -12,4 +12,5 @@ void sn_swatch_set_selected(GtkWidget *swatch, gboolean sel);
 /* grid of color buttons + "custom" button; calls cb when a color is chosen */
 GtkWidget *sn_palette_new(SnColorCb cb, gpointer data);
 GtkWidget *sn_palette_new_cols(SnColorCb cb, gpointer data, int cols);
+GtkWidget *sn_color_strip_new(SnColorCb cb, guint32 (*current)(gpointer), gpointer data); /* Samsung-style bars */
 GtkWidget *sn_icon_button(const char *icon, const char *tooltip);

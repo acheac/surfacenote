@@ -111,7 +111,7 @@ static void thumb_draw(GtkDrawingArea *da, cairo_t *cr, int w, int h, gpointer d
     cairo_surface_t *img = d;
     int iw = cairo_image_surface_get_width(img), ih = cairo_image_surface_get_height(img);
     if (iw <= 0 || ih <= 0 || w <= 0 || h <= 0) return;
-    double r = 14, sc = MAX((double)w / iw, (double)h / ih);
+    double r = 16, sc = MAX((double)w / iw, (double)h / ih);
     cairo_new_sub_path(cr);
     cairo_arc(cr, w - r, r, r, -G_PI / 2, 0);
     cairo_arc(cr, w - r, h - r, r, 0, G_PI / 2);
@@ -440,7 +440,7 @@ static void rebuild_cards(SnLibrary *lib)
             adw_status_page_set_description(sp, "");
         } else {
             adw_status_page_set_title(sp, "还没有笔记");
-            adw_status_page_set_description(sp, "点击右下角的蓝色笔按钮新建手写笔记，\n或在菜单中导入 PDF 进行批注。");
+            adw_status_page_set_description(sp, "点击右下角的「新建」按钮开始手写笔记，\n或在菜单中导入 PDF 进行批注。");
         }
         gtk_stack_set_visible_child_name(GTK_STACK(lib->stack), "empty");
     }
@@ -761,17 +761,17 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
     gtk_widget_add_css_class(chead, "flat");
     gtk_widget_add_css_class(chead, "sn-libhead");
     adw_header_bar_set_title_widget(ADW_HEADER_BAR(chead), gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
-    /* large page title, as in Samsung Notes */
-    GtkWidget *tbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    /* One UI "viewing area": a large centred title with the note count, scrolling away with the notes */
+    GtkWidget *tbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     gtk_widget_set_margin_start(tbox, 28); gtk_widget_set_margin_end(tbox, 28);
-    gtk_widget_set_margin_top(tbox, 2); gtk_widget_set_margin_bottom(tbox, 4);
+    gtk_widget_set_margin_top(tbox, 22); gtk_widget_set_margin_bottom(tbox, 6);
     lib->big_title = gtk_label_new("全部笔记");
     gtk_widget_add_css_class(lib->big_title, "sn-bigtitle");
-    gtk_label_set_xalign(GTK_LABEL(lib->big_title), 0);
+    gtk_label_set_xalign(GTK_LABEL(lib->big_title), 0.5);
     gtk_label_set_ellipsize(GTK_LABEL(lib->big_title), PANGO_ELLIPSIZE_END);
     lib->big_sub = gtk_label_new("");
     gtk_widget_add_css_class(lib->big_sub, "sn-bigsub");
-    gtk_label_set_xalign(GTK_LABEL(lib->big_sub), 0);
+    gtk_label_set_xalign(GTK_LABEL(lib->big_sub), 0.5);
     gtk_box_append(GTK_BOX(tbox), lib->big_title);
     gtk_box_append(GTK_BOX(tbox), lib->big_sub);
     GtkWidget *sbtoggle = gtk_toggle_button_new();
@@ -805,7 +805,6 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
     gtk_actionable_set_action_name(GTK_ACTIONABLE(lib->empty_trash_btn), "lib.empty-trash");
     adw_header_bar_pack_end(ADW_HEADER_BAR(chead), lib->empty_trash_btn);
     gtk_box_append(GTK_BOX(cview), chead);
-    gtk_box_append(GTK_BOX(cview), tbox);
 
     lib->search_bar = gtk_search_bar_new();
     lib->search_entry = gtk_search_entry_new();
@@ -825,10 +824,13 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
     gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(lib->flow), 12);
     gtk_widget_set_valign(lib->flow, GTK_ALIGN_START);
     gtk_widget_set_margin_start(lib->flow, 18); gtk_widget_set_margin_end(lib->flow, 18);
-    gtk_widget_set_margin_top(lib->flow, 18); gtk_widget_set_margin_bottom(lib->flow, 96);
+    gtk_widget_set_margin_top(lib->flow, 10); gtk_widget_set_margin_bottom(lib->flow, 104);
     g_signal_connect(lib->flow, "child-activated", G_CALLBACK(child_activated), lib);
     GtkWidget *scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), lib->flow);
+    GtkWidget *gbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(gbox), tbox);
+    gtk_box_append(GTK_BOX(gbox), lib->flow);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), gbox);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 
     lib->empty_page = adw_status_page_new();
@@ -839,9 +841,8 @@ SnLibrary *sn_library_new(GtkWindow *win, SnOpenNoteCb cb, gpointer data)
 
     GtkWidget *ov = gtk_overlay_new();
     gtk_overlay_set_child(GTK_OVERLAY(ov), lib->stack);
-    lib->fab = gtk_button_new_from_icon_name("sn-fountain-symbolic");
+    lib->fab = gtk_button_new_from_icon_name("sn-compose-symbolic");
     gtk_widget_add_css_class(lib->fab, "sn-fab");
-    gtk_widget_add_css_class(lib->fab, "suggested-action");
     gtk_widget_add_css_class(lib->fab, "circular");
     gtk_widget_set_tooltip_text(lib->fab, "新建笔记");
     gtk_widget_set_halign(lib->fab, GTK_ALIGN_END);

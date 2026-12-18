@@ -53,7 +53,7 @@ check "file chooser imported the PDF as a note" "[ \$(ls $NOTES/*.pdf 2>/dev/nul
 # 3. custom colour dialog from the pen popover
 xdotool mousemove 281 81 click 1; sleep 1    # pen tool is active: opens its popover
 shot 06_pen_popover
-xdotool mousemove 281 482 click 1; sleep 2   # 自定义颜色…
+xdotool mousemove 445 510 click 1; sleep 2   # 自定义颜色 (last colour segment)
 shot 07_color_dialog
 xdotool mousemove 241 93 click 1; sleep 0.5  # a red swatch (#e01b24)
 xdotool mousemove 437 286 click 1; sleep 1   # Select
